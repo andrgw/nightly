@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -92,11 +93,16 @@ func main() {
 	dark := fs.Bool("dark", false, "use colors for a dark terminal background")
 	server := fs.String("server", "", "the room server to use (remembered)")
 	name := fs.String("name", "", "how you appear to your room (remembered)")
+	version := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
 	}
 	pos := parseAll(fs, args)
+	if *version {
+		fmt.Println("nightly", buildVersion())
+		return
+	}
 
 	cfg := config{demo: *demo, server: *server, name: *name}
 	switch {
@@ -120,6 +126,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, "nightly:", err)
 		os.Exit(1)
 	}
+}
+
+// buildVersion is the version go install recorded, or the commit a local
+// build came from.
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" && len(s.Value) >= 7 {
+			return "dev (" + s.Value[:7] + ")"
+		}
+	}
+	return "dev"
 }
 
 // parseAll parses flags wherever they appear, so "nightly join abc123

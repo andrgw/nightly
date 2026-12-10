@@ -16,6 +16,12 @@ func TestParseAllFindsFlagsAnywhere(t *testing.T) {
 	}
 }
 
+func TestBuildVersion(t *testing.T) {
+	if v := buildVersion(); v == "" {
+		t.Fatal("the version should never be empty")
+	}
+}
+
 func TestFirstOf(t *testing.T) {
 	if got := firstOf("", "rooms.example.com", "https://other"); got != "https://rooms.example.com" {
 		t.Errorf("firstOf = %q", got)
