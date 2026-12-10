@@ -32,11 +32,11 @@ import (
 // second, so the fire reaches full size in about four minutes.
 const demoSpeed = 60
 
-// defaultServer is the room server used when none is configured. Set it
-// when building a copy to hand out:
+// defaultServer is the room server used when none is configured. Builds
+// can point somewhere else:
 //
 //	go build -ldflags "-X main.defaultServer=https://rooms.example.com"
-var defaultServer = ""
+var defaultServer = "https://nightly-rooms.onrender.com"
 
 const usage = `nightly · a campfire for studying
 
