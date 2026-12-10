@@ -4,40 +4,54 @@
 
 <h1 align="center">nightly</h1>
 
-<p align="center">A little campfire for your terminal. Light it when you start studying.</p>
+<p align="center">a little campfire for your terminal. light it when you start studying.</p>
 
-## What it does
+<p align="center">
+  <a href="https://github.com/andrgw/nightly/actions/workflows/ci.yml"><img src="https://github.com/andrgw/nightly/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-mit-blue" alt="mit license"></a>
+  <img src="https://img.shields.io/badge/go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="go 1.24+">
+</p>
 
-- Keeps time while you study
-- Holds a short list of what you're working on
-- Grows the fire the longer you study each day
-- Lets you study with friends: share a code and see each other's fires
+## what it does
 
-## Install
+- keeps time while you study
+- holds a short list of what you're working on
+- grows the fire the longer you study each day
+- lets you study with friends: share a code and see each other's fires
 
-1. Install Go from [go.dev/dl](https://go.dev/dl/).
-2. Run:
+## install
+
+1. install go from [go.dev/dl](https://go.dev/dl/).
+2. run:
 
    ```bash
    go install github.com/andrgw/nightly@latest
    ```
 
-## Use
+## use
 
-Run `nightly`.
+run `nightly`.
 
-- Type a task and press **Enter** to add it.
-- Press **Enter** on the empty line to light the fire.
-- To finish a task, pick it with the arrow keys and press **Enter** twice.
-- To stop studying, pick the timer and press **Enter** twice.
-- Press **Ctrl+C** to close nightly. The fire keeps burning until you come back and put it out.
+- type a task and press **enter** to add it.
+- press **enter** on the empty line to light the fire.
+- to finish a task, pick it with the arrow keys and press **enter** twice.
+- to stop studying, pick the timer and press **enter** twice.
+- press **ctrl+c** to close nightly. the fire keeps burning until you come back and put it out.
 
-Want to see the fire grow without waiting? Run `nightly --demo`.
+want to see the fire grow without waiting? run `nightly --demo`.
 
-## Study with friends
+## study with friends
 
-1. Type `/room` and press **Enter**. You'll get a code like `k7q2xm4p`.
-2. Send the code to your friends.
-3. They type `/join k7q2xm4p`.
+1. type `/name` and your name, like `/name maya`, so friends know it's you.
+2. type `/room` and press **enter**. you'll get a code like `k7q2xm4p`.
+3. send the code to your friends. they type `/join k7q2xm4p`.
 
-Your friends see your fire and your timer. Your tasks stay private.
+your friends see your fire and your timer. your tasks stay private.
+
+## contributing
+
+bug reports, ideas and pull requests are welcome. see [contributing](CONTRIBUTING.md).
+
+## license
+
+[mit](LICENSE)
