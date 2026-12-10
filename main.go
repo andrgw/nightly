@@ -33,8 +33,9 @@ const (
 	// a second, so the fire reaches full size in about four minutes.
 	demoSpeed = 60
 	// renderProxies is how many proxies Render puts in front of a
-	// service, each adding to X-Forwarded-For.
-	renderProxies = 1
+	// service, each adding to X-Forwarded-For: Cloudflare, Render's load
+	// balancer and its internal router (measured with /whoami).
+	renderProxies = 3
 )
 
 // defaultServer is the room server used when none is configured. Builds
