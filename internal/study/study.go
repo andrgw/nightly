@@ -1,0 +1,203 @@
+// Package study keeps track of fires: when one was lit, the tasks that go
+// with it, and the fires that came before.
+package study
+
+import (
+	"strings"
+	"time"
+	"unicode"
+)
+
+// MaxTaskLen caps a task's length in characters.
+const MaxTaskLen = 120
+
+// Task is one thing to get done while the fire burns.
+type Task struct {
+	Text   string    `json:"text"`
+	Done   bool      `json:"done,omitempty"`
+	DoneAt time.Time `json:"done_at,omitzero"`
+}
+
+// Session is a fire that has been put out.
+type Session struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	Tasks []Task    `json:"tasks,omitempty"`
+}
+
+// Duration is how long the fire burned.
+func (s Session) Duration() time.Duration { return s.End.Sub(s.Start) }
+
+// Done counts the session's finished tasks.
+func (s Session) Done() int { return countDone(s.Tasks) }
+
+// State is everything nightly remembers between runs.
+type State struct {
+	// LitAt is when the current fire was lit. It is zero while the fire is
+	// out.
+	LitAt time.Time `json:"lit_at,omitzero"`
+	// Tasks belong to the current fire. Tasks added while the fire is out
+	// are plans for the next one.
+	Tasks []Task `json:"tasks,omitempty"`
+	// History holds every fire that has been put out, oldest first.
+	History []Session `json:"history,omitempty"`
+}
+
+// Lit reports whether the fire is burning.
+func (s *State) Lit() bool { return !s.LitAt.IsZero() }
+
+// Light starts a fire. It does nothing if one is already burning.
+func (s *State) Light(now time.Time) {
+	if !s.Lit() {
+		s.LitAt = now
+	}
+}
+
+// PutOut ends the current fire, files it in the history and clears its
+// tasks so the next fire starts fresh. It returns the finished session.
+func (s *State) PutOut(now time.Time) Session {
+	if !s.Lit() {
+		return Session{}
+	}
+	if now.Before(s.LitAt) {
+		now = s.LitAt
+	}
+	sess := Session{Start: s.LitAt, End: now, Tasks: s.Tasks}
+	s.History = append(s.History, sess)
+	s.LitAt = time.Time{}
+	s.Tasks = nil
+	return sess
+}
+
+// Elapsed is how long the current fire has been burning.
+func (s *State) Elapsed(now time.Time) time.Duration {
+	if !s.Lit() || now.Before(s.LitAt) {
+		return 0
+	}
+	return now.Sub(s.LitAt)
+}
+
+// AddTask adds a task to the end of the list. Whitespace is tidied, and an
+// empty task is ignored. It reports whether a task was added.
+func (s *State) AddTask(text string) bool {
+	text = CleanTask(text)
+	if text == "" {
+		return false
+	}
+	s.Tasks = append(s.Tasks, Task{Text: text})
+	return true
+}
+
+// SetDone marks task i finished or not.
+func (s *State) SetDone(i int, done bool, now time.Time) {
+	if i < 0 || i >= len(s.Tasks) {
+		return
+	}
+	s.Tasks[i].Done = done
+	s.Tasks[i].DoneAt = time.Time{}
+	if done {
+		s.Tasks[i].DoneAt = now
+	}
+}
+
+// RemoveTask deletes task i.
+func (s *State) RemoveTask(i int) {
+	if i < 0 || i >= len(s.Tasks) {
+		return
+	}
+	s.Tasks = append(s.Tasks[:i], s.Tasks[i+1:]...)
+}
+
+// day is the study day the totals are counted over: the day of the burning
+// fire, or of now when the fire is out.
+func (s *State) day(now time.Time) string {
+	if s.Lit() {
+		return StudyDay(s.LitAt)
+	}
+	return StudyDay(now)
+}
+
+// Today is the total time studied on the current study day, including the
+// fire that is burning now.
+func (s *State) Today(now time.Time) time.Duration {
+	day := s.day(now)
+	var total time.Duration
+	for _, h := range s.History {
+		if StudyDay(h.Start) == day {
+			total += h.Duration()
+		}
+	}
+	return total + s.Elapsed(now)
+}
+
+// DoneToday counts the tasks finished on the current study day.
+func (s *State) DoneToday(now time.Time) int {
+	day := s.day(now)
+	n := countDone(s.Tasks)
+	for _, h := range s.History {
+		if StudyDay(h.Start) == day {
+			n += h.Done()
+		}
+	}
+	return n
+}
+
+// StudyDay names the day a moment counts toward. Days roll over at 4am, so
+// a late night that runs past midnight still belongs to the evening it
+// started in.
+func StudyDay(t time.Time) string {
+	return t.Add(-4 * time.Hour).Format(time.DateOnly)
+}
+
+// growth lists how much study in a day it takes to reach each fire size.
+var growth = []time.Duration{
+	0,
+	15 * time.Minute,
+	45 * time.Minute,
+	90 * time.Minute,
+	150 * time.Minute,
+	240 * time.Minute,
+}
+
+// Level is the fire's size step for a day's study, from 1 (kindling) to
+// MaxLevel (roaring).
+func Level(today time.Duration) int {
+	lvl := 0
+	for i, g := range growth {
+		if today >= g {
+			lvl = i
+		}
+	}
+	return lvl + 1
+}
+
+// MaxLevel is the biggest the fire gets.
+var MaxLevel = len(growth)
+
+// Size converts a level into a fire size between 0 and 1.
+func Size(level int) float64 {
+	level = max(1, min(level, MaxLevel))
+	return 0.22 + 0.78*float64(level-1)/float64(MaxLevel-1)
+}
+
+// CleanTask collapses whitespace and control characters (a pasted newline,
+// say) into single spaces and caps the length.
+func CleanTask(text string) string {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}), " ")
+	if r := []rune(text); len(r) > MaxTaskLen {
+		text = strings.TrimSpace(string(r[:MaxTaskLen]))
+	}
+	return text
+}
+
+func countDone(ts []Task) int {
+	n := 0
+	for _, t := range ts {
+		if t.Done {
+			n++
+		}
+	}
+	return n
+}

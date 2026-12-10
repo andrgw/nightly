@@ -1,0 +1,88 @@
+package study
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// ErrBusy means another nightly is already running against the same state.
+var ErrBusy = errors.New("nightly is already running in another terminal")
+
+// Store saves state to a JSON file. It holds a lock for as long as it is
+// open, so two copies of nightly can't overwrite each other's tasks.
+type Store struct {
+	path   string
+	unlock func()
+}
+
+// DefaultDir is where nightly keeps its state: $NIGHTLY_HOME if set, else
+// $XDG_STATE_HOME/nightly, else ~/.local/state/nightly.
+func DefaultDir() (string, error) {
+	if d := os.Getenv("NIGHTLY_HOME"); d != "" {
+		return d, nil
+	}
+	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
+		return filepath.Join(d, "nightly"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", "nightly"), nil
+}
+
+// Open locks the state in dir and loads it. A missing state file is a fresh
+// start; an unreadable one is an error, so nothing gets overwritten by
+// accident.
+func Open(dir string) (*Store, *State, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, nil, err
+	}
+	unlock, err := lock(filepath.Join(dir, "lock"))
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &Store{path: filepath.Join(dir, "state.json"), unlock: unlock}
+	st := &State{}
+	data, err := os.ReadFile(s.path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		s.Close()
+		return nil, nil, err
+	default:
+		if err := json.Unmarshal(data, st); err != nil {
+			s.Close()
+			return nil, nil, fmt.Errorf("can't read %s (move it aside to start fresh): %w", s.path, err)
+		}
+	}
+	return s, st, nil
+}
+
+// Path is the state file's location.
+func (s *Store) Path() string { return s.path }
+
+// Save writes the state atomically: to a temporary file first, then renamed
+// over the old one, so a crash mid-write can't leave a half-written file.
+func (s *Store) Save(st *State) error {
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+// Close releases the lock.
+func (s *Store) Close() {
+	if s.unlock != nil {
+		s.unlock()
+		s.unlock = nil
+	}
+}

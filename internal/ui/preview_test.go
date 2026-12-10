@@ -1,0 +1,243 @@
+package ui
+
+import (
+	"fmt"
+	"html"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+
+	"github.com/andrgw/nightly/internal/study"
+	"github.com/andrgw/nightly/internal/theme"
+)
+
+// TestWritePreview renders a few screens to an HTML page for eyeballing the
+// design on dark and light backgrounds. It only runs when NIGHTLY_PREVIEW
+// names the output file:
+//
+//	NIGHTLY_PREVIEW=/tmp/ui.html go test ./internal/ui -run Preview
+func TestWritePreview(t *testing.T) {
+	out := os.Getenv("NIGHTLY_PREVIEW")
+	if out == "" {
+		t.Skip("set NIGHTLY_PREVIEW to write the preview")
+	}
+	lipgloss.SetColorProfile(termenv.TrueColor)
+
+	type scene struct {
+		name string
+		w, h int
+		make func(th theme.Theme) Model
+	}
+	base := time.Date(2026, 12, 9, 21, 0, 0, 0, time.Local)
+	clock := func(d time.Duration) func() time.Time {
+		return func() time.Time { return base.Add(d) }
+	}
+	scenes := []scene{
+		{"first run", 80, 28, func(th theme.Theme) Model {
+			return New(Options{Theme: th, Now: clock(0), Seed: 1})
+		}},
+		{"planning, typing", 80, 28, func(th theme.Theme) Model {
+			st := &study.State{}
+			st.AddTask("read chapter 3")
+			m := New(Options{State: st, Theme: th, Now: clock(0), Seed: 1})
+			return keys(m, "problem set 4")
+		}},
+		{"lit 20m, confirming a task", 80, 28, func(th theme.Theme) Model {
+			st := &study.State{LitAt: base}
+			st.AddTask("read chapter 3")
+			st.AddTask("problem set 4 (questions 1 through 12, show work)")
+			st.AddTask("flashcards")
+			st.SetDone(0, true, base)
+			m := settle(New(Options{State: st, Theme: th, Now: clock(20*time.Minute + 38*time.Second), Seed: 2}), 40)
+			m.cursor = 1
+			return press(m, tea.KeyEnter)
+		}},
+		{"roaring, 2h20m + earlier today", 80, 28, func(th theme.Theme) Model {
+			st := &study.State{LitAt: base, History: []study.Session{{Start: base.Add(-5 * time.Hour), End: base.Add(-3 * time.Hour)}}}
+			st.AddTask("essay outline")
+			st.SetDone(0, true, base)
+			st.AddTask("lab report")
+			return settle(New(Options{State: st, Theme: th, Now: clock(2*time.Hour + 20*time.Minute + 38*time.Second), Seed: 3}), 60)
+		}},
+		{"put out?", 80, 28, func(th theme.Theme) Model {
+			st := &study.State{LitAt: base}
+			st.AddTask("essay outline")
+			m := settle(New(Options{State: st, Theme: th, Now: clock(50 * time.Minute), Seed: 4}), 40)
+			m = press(m, tea.KeyUp)
+			m = press(m, tea.KeyUp)
+			return press(m, tea.KeyEnter)
+		}},
+		{"just put out", 80, 28, func(th theme.Theme) Model {
+			st := &study.State{LitAt: base}
+			st.AddTask("essay outline")
+			st.SetDone(0, true, base)
+			m := settle(New(Options{State: st, Theme: th, Now: clock(95 * time.Minute), Seed: 5}), 40)
+			m = press(m, tea.KeyUp, tea.KeyUp, tea.KeyEnter, tea.KeyEnter)
+			return settle(m, 30)
+		}},
+		{"small pane", 44, 16, func(th theme.Theme) Model {
+			st := &study.State{LitAt: base}
+			for _, s := range []string{"one", "two", "three", "four", "five", "six"} {
+				st.AddTask(s)
+			}
+			return settle(New(Options{State: st, Theme: th, Now: clock(70 * time.Minute), Seed: 6}), 40)
+		}},
+	}
+
+	var b strings.Builder
+	b.WriteString(previewHead)
+	for _, sc := range scenes {
+		fmt.Fprintf(&b, "<section><h2>%s · %d×%d</h2><div class=row>", html.EscapeString(sc.name), sc.w, sc.h)
+		for _, th := range []theme.Theme{theme.Dark, theme.Light} {
+			m := sc.make(th)
+			nm, _ := m.Update(tea.WindowSizeMsg{Width: sc.w, Height: sc.h})
+			view := nm.(Model).View()
+			class, fg, bg := "light", "#2a2522", "#fbfaf8"
+			if th.Dark {
+				class, fg, bg = "dark", "#e6e1dc", "#141110"
+			}
+			fmt.Fprintf(&b, "<pre class=%s style='width:%dch;height:%dlh'>%s</pre>", class, sc.w, sc.h, ansiToHTML(view, fg, bg))
+		}
+		b.WriteString("</div></section>")
+	}
+	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settle runs the animation for n frames so the fire reaches its size.
+func settle(m Model, n int) Model {
+	for i := 0; i < n; i++ {
+		m.advance(m.lastTick.Add(frameInterval))
+	}
+	return m
+}
+
+func press(m Model, ks ...tea.KeyType) Model {
+	for _, k := range ks {
+		nm, _ := m.Update(tea.KeyMsg{Type: k})
+		m = nm.(Model)
+	}
+	return m
+}
+
+func keys(m Model, s string) Model {
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+	return nm.(Model)
+}
+
+const previewHead = `<!doctype html><meta charset=utf-8><title>nightly preview</title>
+<style>
+body{margin:0;padding:8px;background:#777;font:7.5px/1.25 Menlo,monospace;color:#eee}
+h2{font:inherit;margin:14px 0 6px}
+.row{display:flex;gap:12px;flex-wrap:wrap}
+pre{margin:0;font:inherit;line-height:1.25;overflow:hidden;border-radius:6px;box-sizing:content-box;padding:6px}
+.dark{background:#141110;color:#e6e1dc}.light{background:#fbfaf8;color:#2a2522}
+</style>`
+
+// ansiToHTML converts the SGR sequences lipgloss emits into spans.
+func ansiToHTML(s, defFG, defBG string) string {
+	var b strings.Builder
+	var fg string
+	var bold, faint, strike, under, rev bool
+	open := false
+	flush := func() {
+		if open {
+			b.WriteString("</span>")
+			open = false
+		}
+	}
+	start := func() {
+		f, bg := fg, ""
+		if rev {
+			f, bg = defBG, fg
+			if bg == "" {
+				bg = defFG
+			}
+		}
+		var css []string
+		if f != "" {
+			css = append(css, "color:"+f)
+		}
+		if bg != "" {
+			css = append(css, "background:"+bg)
+		}
+		if bold {
+			css = append(css, "font-weight:bold")
+		}
+		if faint {
+			css = append(css, "opacity:.6")
+		}
+		var deco []string
+		if strike {
+			deco = append(deco, "line-through")
+		}
+		if under {
+			deco = append(deco, "underline")
+		}
+		if len(deco) > 0 {
+			css = append(css, "text-decoration:"+strings.Join(deco, " "))
+		}
+		if len(css) > 0 {
+			b.WriteString("<span style='" + strings.Join(css, ";") + "'>")
+			open = true
+		}
+	}
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		if rs[i] == 0x1b && i+1 < len(rs) && rs[i+1] == '[' {
+			j := i + 2
+			for j < len(rs) && rs[j] != 'm' {
+				j++
+			}
+			params := strings.Split(string(rs[i+2:j]), ";")
+			for k := 0; k < len(params); k++ {
+				switch params[k] {
+				case "", "0":
+					fg, bold, faint, strike, under, rev = "", false, false, false, false, false
+				case "1":
+					bold = true
+				case "2":
+					faint = true
+				case "4":
+					under = true
+				case "7":
+					rev = true
+				case "9":
+					strike = true
+				case "22":
+					bold, faint = false, false
+				case "24":
+					under = false
+				case "27":
+					rev = false
+				case "29":
+					strike = false
+				case "39":
+					fg = ""
+				case "38":
+					if k+4 < len(params) && params[k+1] == "2" {
+						r, _ := strconv.Atoi(params[k+2])
+						g, _ := strconv.Atoi(params[k+3])
+						bl, _ := strconv.Atoi(params[k+4])
+						fg = fmt.Sprintf("#%02x%02x%02x", r, g, bl)
+						k += 4
+					}
+				}
+			}
+			flush()
+			start()
+			i = j
+			continue
+		}
+		b.WriteString(html.EscapeString(string(rs[i])))
+	}
+	flush()
+	return b.String()
+}
