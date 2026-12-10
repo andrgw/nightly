@@ -1,11 +1,12 @@
 # Render blueprint for nightly's room server: a free web service built from
-# this repo. Render sets $PORT, which `nightly serve` listens on.
+# this repo. Render sets $PORT, which `nightly serve` listens on, and sits in
+# front as a proxy, so --proxy lets the rate limits see real addresses.
 services:
   - type: web
     name: nightly-rooms
     runtime: go
     plan: free
     buildCommand: go build -o nightly .
-    startCommand: ./nightly serve
+    startCommand: ./nightly serve --proxy
     healthCheckPath: /healthz
     autoDeploy: true

@@ -3,23 +3,30 @@
 // shared. A room is just a short code, and a small server relays each
 // person's presence to everyone else who knows it.
 //
-// The protocol is plain HTTP: members POST their presence to
+// The protocol is plain HTTP. Members POST their presence to
 // /rooms/{code}/presence (and /leave when they go), and watch
 // /rooms/{code}/events, a stream of server-sent events carrying the whole
 // room each time anything changes.
+//
+// Each member proves who they are with a secret key that only they and the
+// server know. Rooms only ever see a one-way hash of it, so nobody can post
+// as someone else or make them leave.
 package room
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 	"time"
-	"unicode"
+
+	"github.com/andrgw/nightly/internal/text"
 )
 
 const (
-	// CodeLen is how many characters a room code has.
-	CodeLen = 6
+	// CodeLen is how many characters a room code has: about 2^40 codes,
+	// too many to stumble on someone's room by guessing.
+	CodeLen = 8
 	// MaxMembers is how many people fit in one room.
 	MaxMembers = 12
 	// MaxName is the longest a display name can be, in characters.
@@ -28,19 +35,22 @@ const (
 	// alphabet leaves out characters that are easy to mix up: 0 and o,
 	// 1, i and l.
 	alphabet = "23456789abcdefghjkmnpqrstuvwxyz"
+
+	keyLen = 32 // hex characters in a member key: 128 random bits
+	idLen  = 16 // hex characters in a public member id
+	week   = int64(7 * 24 * time.Hour / time.Millisecond)
 )
 
-// Presence is what one person shares with their room.
+// Presence is what one person sends about themselves.
 type Presence struct {
-	ID   string `json:"id"`
+	// Key is the member's secret. It is never shared with the room.
+	Key  string `json:"key"`
 	Name string `json:"name"`
 	// Lit says whether their fire is burning.
 	Lit bool `json:"lit"`
-	// ElapsedMS is how long the current fire has burned and TodayMS how
-	// long they've studied today, both in milliseconds as of the moment
-	// the presence was sent (or, in a Snapshot, as of the snapshot).
+	// ElapsedMS is how long the current fire has burned, in milliseconds,
+	// as of sending.
 	ElapsedMS int64 `json:"elapsed_ms"`
-	TodayMS   int64 `json:"today_ms"`
 	// Done and Total count this fire's tasks.
 	Done  int `json:"done"`
 	Total int `json:"total"`
@@ -48,16 +58,26 @@ type Presence struct {
 	Level int `json:"level"`
 }
 
+// Member is one person as their room sees them.
+type Member struct {
+	// ID is public: a hash of the member's key.
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Lit       bool   `json:"lit"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	Done      int    `json:"done"`
+	Total     int    `json:"total"`
+	Level     int    `json:"level"`
+}
+
 // Elapsed is ElapsedMS as a Duration.
-func (p Presence) Elapsed() time.Duration { return time.Duration(p.ElapsedMS) * time.Millisecond }
+func (m Member) Elapsed() time.Duration { return time.Duration(m.ElapsedMS) * time.Millisecond }
 
-// Today is TodayMS as a Duration.
-func (p Presence) Today() time.Duration { return time.Duration(p.TodayMS) * time.Millisecond }
-
-// Snapshot is a whole room at one moment.
+// Snapshot is a whole room at one moment. Clocks are as of the moment it
+// was sent.
 type Snapshot struct {
-	Code    string     `json:"code"`
-	Members []Presence `json:"members"`
+	Code    string   `json:"code"`
+	Members []Member `json:"members"`
 }
 
 // NewCode makes a random room code.
@@ -92,18 +112,24 @@ func NormalizeCode(s string) (code string, ok bool) {
 	return s, true
 }
 
-// NewID makes a random member id.
-func NewID() string {
-	b := make([]byte, 8)
+// NewKey makes a random member key.
+func NewKey() string {
+	b := make([]byte, keyLen/2)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
-func validID(id string) bool {
-	if len(id) < 8 || len(id) > 64 {
-		return false
-	}
-	for _, r := range id {
+// ValidKey reports whether key looks like one NewKey made.
+func ValidKey(key string) bool { return len(key) == keyLen && isHex(key) }
+
+// PublicID is the id a room knows a member by: a one-way hash of their key.
+func PublicID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])[:idLen]
+}
+
+func isHex(s string) bool {
+	for _, r := range s {
 		if !strings.ContainsRune("0123456789abcdef", r) {
 			return false
 		}
@@ -111,32 +137,56 @@ func validID(id string) bool {
 	return true
 }
 
-// CleanName tidies a display name: control characters become spaces, runs
-// of spaces collapse, and it's cut to MaxName characters.
-func CleanName(s string) string {
-	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}), " ")
-	if r := []rune(s); len(r) > MaxName {
-		s = strings.TrimSpace(string(r[:MaxName]))
+// CleanName makes a display name safe to show: no terminal escape codes,
+// invisible or blank characters, or right-to-left tricks, and at most
+// MaxName characters. A name with nothing visible in it comes back empty.
+func CleanName(s string) string { return text.Clean(s, MaxName) }
+
+// member turns a presence into how the room sees it, with every field
+// tidied.
+func (p Presence) member() Member {
+	m := Member{
+		ID:        PublicID(p.Key),
+		Name:      p.Name,
+		Lit:       p.Lit,
+		ElapsedMS: p.ElapsedMS,
+		Done:      p.Done,
+		Total:     p.Total,
+		Level:     p.Level,
 	}
-	return s
+	m.tidy()
+	return m
 }
 
-// tidy makes a presence safe to keep and pass on.
-func (p *Presence) tidy() {
-	p.Name = CleanName(p.Name)
-	if p.Name == "" {
-		p.Name = "someone"
+// tidy keeps every field in range and the name safe to show. Clients call
+// it on what a server sends too, since a server can't be trusted to.
+func (m *Member) tidy() {
+	m.Name = CleanName(m.Name)
+	if m.Name == "" {
+		m.Name = "someone"
 	}
-	const week = int64(7 * 24 * time.Hour / time.Millisecond)
-	p.ElapsedMS = max(0, min(p.ElapsedMS, week))
-	p.TodayMS = max(0, min(p.TodayMS, week))
-	p.Total = max(0, min(p.Total, 999))
-	p.Done = max(0, min(p.Done, p.Total))
-	p.Level = max(0, min(p.Level, 9))
-	if !p.Lit {
-		p.ElapsedMS = 0
-		p.Level = 0
+	m.ElapsedMS = max(0, min(m.ElapsedMS, week))
+	m.Total = max(0, min(m.Total, 999))
+	m.Done = max(0, min(m.Done, m.Total))
+	m.Level = max(0, min(m.Level, 9))
+	if !m.Lit {
+		m.ElapsedMS = 0
+		m.Level = 0
 	}
+}
+
+// tidy makes a snapshot from a server safe to use: at most MaxMembers
+// members, each with a well-formed id and tidy fields.
+func (s *Snapshot) tidy() {
+	var ok []Member
+	for _, m := range s.Members {
+		if len(ok) == MaxMembers {
+			break
+		}
+		if len(m.ID) == idLen && isHex(m.ID) {
+			m.tidy()
+			ok = append(ok, m)
+		}
+	}
+	s.Members = ok
 }

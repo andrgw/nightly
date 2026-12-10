@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"html"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -117,7 +118,7 @@ func TestWritePreview(t *testing.T) {
 func roomScene(clock func(time.Duration) func() time.Time) func(theme.Theme) Model {
 	return func(th theme.Theme) Model {
 		base := clock(0)()
-		st := &study.State{LitAt: base, Room: "k7q2xm", ID: "aaaaaaaaaaaaaaaa"}
+		st := &study.State{LitAt: base, Room: "k7q2xm4p", Key: room.NewKey()}
 		st.AddTask("essay outline")
 		st.AddTask("lab report")
 		st.SetDone(0, true, base)
@@ -126,11 +127,11 @@ func roomScene(clock func(time.Duration) func() time.Time) func(theme.Theme) Mod
 				return &fakeConn{code: code, updates: make(chan room.Update, 1), left: make(chan struct{})}
 			}})
 		m = settle(m, 40)
-		snap := &room.Snapshot{Code: "k7q2xm", Members: []room.Presence{
-			{ID: st.ID, Name: "andy", Lit: true},
+		snap := &room.Snapshot{Code: "k7q2xm4p", Members: []room.Member{
+			{ID: room.PublicID(st.Key), Name: "andy", Lit: true},
 			{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, ElapsedMS: (2*time.Hour + 4*time.Minute).Milliseconds(), Level: 5, Done: 2, Total: 5},
 			{ID: "cccccccccccccccc", Name: "leo", Lit: true, ElapsedMS: (23 * time.Minute).Milliseconds(), Level: 2, Total: 3},
-			{ID: "dddddddddddddddd", Name: "sam", TodayMS: (3 * time.Hour).Milliseconds()},
+			{ID: "dddddddddddddddd", Name: "sam"},
 		}}
 		nm, _ := m.Update(roomMsg{conn: m.conn, u: room.Update{Status: room.Live, Snapshot: snap, At: time.Now()}, ok: true})
 		return nm.(Model)
@@ -266,4 +267,68 @@ func ansiToHTML(s, defFG, defBG string) string {
 	}
 	flush()
 	return b.String()
+}
+
+// TestWriteScreenshot renders the README screenshot: nightly's real screen
+// at 82x30, in a dark terminal window, as an HTML page. Headless Chrome turns
+// it into the PNG:
+//
+//	NIGHTLY_SCREENSHOT=/tmp/shot.html go test ./internal/ui -run Screenshot -v
+//
+// The test logs the Chrome command to run.
+func TestWriteScreenshot(t *testing.T) {
+	out := os.Getenv("NIGHTLY_SCREENSHOT")
+	if out == "" {
+		t.Skip("set NIGHTLY_SCREENSHOT to write the screenshot page")
+	}
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	const cols, rows = 82, 30
+	base := time.Date(2026, 12, 9, 21, 0, 0, 0, time.Local)
+	st := &study.State{
+		LitAt:   base,
+		Room:    "k7q2xm4p",
+		Key:     room.NewKey(),
+		History: []study.Session{{Start: base.Add(-2 * time.Hour), End: base.Add(-90 * time.Minute)}},
+	}
+	st.AddTask("read chapter 3")
+	st.AddTask("problem set 4")
+	st.AddTask("flashcards")
+	st.SetDone(0, true, base)
+	m := New(Options{State: st, Theme: theme.Dark, Seed: 21, Server: "http://rooms.test",
+		Now: func() time.Time { return base.Add(2*time.Hour + 20*time.Minute + 38*time.Second) },
+		Dial: func(_, code string, _ room.Presence) RoomConn {
+			return &fakeConn{code: code, updates: make(chan room.Update, 1), left: make(chan struct{})}
+		}})
+	m = settle(m, 60)
+	snap := &room.Snapshot{Code: "k7q2xm4p", Members: []room.Member{
+		{ID: room.PublicID(st.Key), Name: "andrew", Lit: true},
+		{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, ElapsedMS: (72 * time.Minute).Milliseconds(), Level: 4, Done: 2, Total: 5},
+		{ID: "cccccccccccccccc", Name: "leo", Lit: true, ElapsedMS: (38 * time.Minute).Milliseconds(), Level: 2, Done: 1, Total: 3},
+		{ID: "dddddddddddddddd", Name: "sam"},
+	}}
+	nm, _ := m.Update(roomMsg{conn: m.conn, u: room.Update{Status: room.Live, Snapshot: snap, At: time.Now()}, ok: true})
+	nm, _ = nm.Update(tea.WindowSizeMsg{Width: cols, Height: rows})
+	view := nm.(Model).View()
+
+	const (
+		margin, bar, padX, padY = 28, 30, 18, 14
+		charW, lineH            = 8.43, 17.0
+	)
+	w := int(math.Ceil(2*margin + 2*padX + cols*charW))
+	h := int(math.Ceil(2*margin + bar + 2*padY + rows*lineH))
+	page := fmt.Sprintf(`<!doctype html><meta charset=utf-8>
+<style>
+html,body{margin:0;background:transparent}
+.win{display:inline-block;margin:%dpx;border-radius:12px;overflow:hidden;background:#0c0c0c;
+  box-shadow:0 20px 50px rgba(0,0,0,.35),0 0 0 1px rgba(255,255,255,.07)}
+.bar{height:%dpx;background:#1f1f1f;display:flex;align-items:center;gap:8px;padding-left:14px}
+.dot{width:12px;height:12px;border-radius:50%%}
+pre{margin:0;padding:%dpx %dpx;font:14px/%.0fpx Menlo,monospace;color:#e6e1dc;width:%.0fpx;height:%.0fpx;overflow:hidden}
+</style>
+<div class=win><div class=bar><span class=dot style="background:#ff5f57"></span><span class=dot style="background:#febc2e"></span><span class=dot style="background:#28c840"></span></div><pre>%s</pre></div>`,
+		margin, bar, padY, padX, lineH, cols*charW, rows*lineH, ansiToHTML(view, "#e6e1dc", "#0c0c0c"))
+	if err := os.WriteFile(out, []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf(`chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=2 --default-background-color=00000000 --window-size=%d,%d --screenshot=docs/screenshot.png file://%s`, w, h, out)
 }

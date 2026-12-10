@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,33 +18,75 @@ const (
 	// send one every heartbeat interval, well inside this.
 	memberTTL = 45 * time.Second
 	pingEvery = 20 * time.Second
-	maxRooms  = 5000
-	maxSubs   = 64 // watchers per room
+	maxRooms  = 20000
 	maxBody   = 4 << 10
+	// membersPerIP caps how many rooms one address can be in at once,
+	// counting every key it uses, so a few machines can't fill the server.
+	membersPerIP = 64
+
+	// keyHeader carries a member's key when they watch their room.
+	keyHeader = "X-Nightly-Key"
 )
 
+// ServerOptions configure a Server.
+type ServerOptions struct {
+	// ProxyHops is how many reverse proxies sit in front of the server,
+	// each adding to X-Forwarded-For. Leave it 0 when clients connect
+	// directly; set it right behind proxies, or the rate limits see the
+	// proxy's address instead of each client's. GET /whoami shows the
+	// address the server would use for you.
+	ProxyHops int
+}
+
 // Server relays presence between the members of each room. Rooms live only
-// in memory; they appear when someone joins and vanish when everyone has
+// in memory: they appear when someone joins and vanish when everyone has
 // gone.
 type Server struct {
-	mu    sync.Mutex
-	rooms map[string]*hub
+	opts  ServerOptions
+	limit *limiter
 	now   func() time.Time
+
+	mu        sync.Mutex
+	rooms     map[string]*hub
+	ipMembers map[string]int // memberships per address, across all rooms
 }
 
 type hub struct {
-	members map[string]*member
-	subs    map[chan Snapshot]struct{}
+	members map[string]*member // by public id
 }
 
 type member struct {
-	p    Presence
+	m    Member
 	seen time.Time // when the server last heard from them
+	ip   string
+	// watch is the member's open stream, if any.
+	watch *watcher
+}
+
+// watcher is one open stream. done closes when the stream must end:
+// its member left or went quiet, or opened a newer stream.
+type watcher struct {
+	ch   chan Snapshot
+	done chan struct{}
+}
+
+func (w *watcher) stop() {
+	select {
+	case <-w.done:
+	default:
+		close(w.done)
+	}
 }
 
 // NewServer makes an empty server.
-func NewServer() *Server {
-	return &Server{rooms: map[string]*hub{}, now: time.Now}
+func NewServer(opts ServerOptions) *Server {
+	return &Server{
+		opts:      opts,
+		limit:     newLimiter(),
+		now:       time.Now,
+		rooms:     map[string]*hub{},
+		ipMembers: map[string]int{},
+	}
 }
 
 // Handler serves the room API.
@@ -51,14 +95,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "ok\n")
 	})
+	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, clientIP(r, s.opts.ProxyHops)+"\n")
+	})
 	mux.HandleFunc("POST /rooms/{code}/presence", s.presence)
 	mux.HandleFunc("POST /rooms/{code}/leave", s.leave)
 	mux.HandleFunc("GET /rooms/{code}/events", s.events)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Path != "/healthz" && !s.limit.allow(clientIP(r, s.opts.ProxyHops), s.now()) {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
-// Run drops members whose heartbeats have stopped, every few seconds, until
-// ctx is done.
+// Run sweeps out quiet members and idle rate-limit state every few seconds
+// until ctx is done.
 func (s *Server) Run(ctx context.Context) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -72,122 +126,185 @@ func (s *Server) Run(ctx context.Context) {
 	}
 }
 
-// Sweep drops members who have gone quiet and rooms nobody is in or
-// watching.
+// Sweep drops members who have gone quiet, rooms nobody is in, and
+// rate-limit state for addresses that have gone quiet.
 func (s *Server) Sweep() {
+	now := s.now()
+	s.limit.sweep(now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
 	for code, h := range s.rooms {
 		changed := false
-		for id, m := range h.members {
-			if now.Sub(m.seen) > memberTTL {
-				delete(h.members, id)
+		for id, mem := range h.members {
+			if now.Sub(mem.seen) > memberTTL {
+				s.removeLocked(h, id)
 				changed = true
 			}
 		}
-		if changed {
+		if len(h.members) == 0 {
+			delete(s.rooms, code)
+		} else if changed {
 			s.broadcastLocked(code, h)
 		}
-		if len(h.members) == 0 && len(h.subs) == 0 {
-			delete(s.rooms, code)
-		}
 	}
 }
 
-// hubLocked finds or makes the room for code. It returns nil when the
-// server is full.
-func (s *Server) hubLocked(code string) *hub {
-	if h := s.rooms[code]; h != nil {
-		return h
+// removeLocked takes a member out of a room and ends their stream.
+func (s *Server) removeLocked(h *hub, id string) {
+	mem := h.members[id]
+	if mem == nil {
+		return
 	}
-	if len(s.rooms) >= maxRooms {
-		return nil
+	if mem.watch != nil {
+		mem.watch.stop()
 	}
-	h := &hub{members: map[string]*member{}, subs: map[chan Snapshot]struct{}{}}
-	s.rooms[code] = h
-	return h
+	s.uncountLocked(mem.ip)
+	delete(h.members, id)
 }
 
-func (s *Server) presence(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uncountLocked(ip string) {
+	if s.ipMembers[ip]--; s.ipMembers[ip] <= 0 {
+		delete(s.ipMembers, ip)
+	}
+}
+
+func roomCode(w http.ResponseWriter, r *http.Request) (string, bool) {
 	code, ok := NormalizeCode(r.PathValue("code"))
 	if !ok {
 		http.Error(w, "that isn't a room code", http.StatusBadRequest)
+	}
+	return code, ok
+}
+
+// decode reads a small JSON body. Requests must say they're JSON, which
+// web pages can't do across sites without the server's permission, so a
+// page can't quietly use its visitors to flood the server.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		http.Error(w, "send JSON", http.StatusUnsupportedMediaType)
+		return false
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *Server) presence(w http.ResponseWriter, r *http.Request) {
+	code, ok := roomCode(w, r)
+	if !ok {
 		return
 	}
 	var p Presence
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&p); err != nil || !validID(p.ID) {
-		http.Error(w, "bad presence", http.StatusBadRequest)
+	if !decode(w, r, &p) {
 		return
 	}
-	p.tidy()
+	if !ValidKey(p.Key) {
+		http.Error(w, "bad key", http.StatusBadRequest)
+		return
+	}
+	m := p.member()
+	ip := clientIP(r, s.opts.ProxyHops)
+	now := s.now()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	h := s.hubLocked(code)
-	if h == nil {
-		http.Error(w, "the server is full", http.StatusServiceUnavailable)
-		return
+	h := s.rooms[code]
+	old := (*member)(nil)
+	if h != nil {
+		old = h.members[m.ID]
 	}
-	old, here := h.members[p.ID]
-	if !here && len(h.members) >= MaxMembers {
-		http.Error(w, "that room is full", http.StatusConflict)
-		return
-	}
-	now := s.now()
-	h.members[p.ID] = &member{p: p, seen: now}
-	// Heartbeats that change nothing watchers can see aren't passed on;
-	// watchers count clocks on by themselves.
-	if !here || old.differs(p, now) {
+	if old == nil {
+		switch {
+		case s.ipMembers[ip] >= membersPerIP:
+			http.Error(w, "too many rooms from your address", http.StatusTooManyRequests)
+			return
+		case h == nil && len(s.rooms) >= maxRooms:
+			http.Error(w, "the server is full", http.StatusServiceUnavailable)
+			return
+		case h != nil && len(h.members) >= MaxMembers:
+			http.Error(w, "that room is full", http.StatusConflict)
+			return
+		}
+		if h == nil {
+			h = &hub{members: map[string]*member{}}
+			s.rooms[code] = h
+		}
+		s.ipMembers[ip]++
+		h.members[m.ID] = &member{m: m, seen: now, ip: ip}
 		s.broadcastLocked(code, h)
+	} else {
+		if old.ip != ip { // the member moved networks
+			s.uncountLocked(old.ip)
+			s.ipMembers[ip]++
+			old.ip = ip
+		}
+		changed := old.differs(m, now)
+		old.m, old.seen = m, now
+		// Heartbeats that change nothing watchers can see aren't passed
+		// on; watchers count clocks on by themselves.
+		if changed {
+			s.broadcastLocked(code, h)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// differs reports whether p changes what the room sees, beyond clocks
+// differs reports whether m changes what the room sees, beyond clocks
 // moving on as expected since the member last reported.
-func (m *member) differs(p Presence, now time.Time) bool {
-	o := m.p
-	if o.Name != p.Name || o.Lit != p.Lit || o.Level != p.Level || o.Done != p.Done || o.Total != p.Total {
+func (old *member) differs(m Member, now time.Time) bool {
+	o := old.m
+	if o.Name != m.Name || o.Lit != m.Lit || o.Level != m.Level || o.Done != m.Done || o.Total != m.Total {
 		return true
 	}
 	// A clock that's off from where the old one should be by now: a fire
 	// put out and relit between heartbeats, or a correction.
-	drift := p.ElapsedMS - (o.ElapsedMS + now.Sub(m.seen).Milliseconds())
-	return p.Lit && (drift > 5000 || drift < -5000)
+	drift := m.ElapsedMS - (o.ElapsedMS + now.Sub(old.seen).Milliseconds())
+	return m.Lit && (drift > 5000 || drift < -5000)
 }
 
 func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
-	code, ok := NormalizeCode(r.PathValue("code"))
+	code, ok := roomCode(w, r)
 	if !ok {
-		http.Error(w, "that isn't a room code", http.StatusBadRequest)
 		return
 	}
 	var body struct {
-		ID string `json:"id"`
+		Key string `json:"key"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&body); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+	if !decode(w, r, &body) {
 		return
 	}
+	if !ValidKey(body.Key) {
+		http.Error(w, "bad key", http.StatusBadRequest)
+		return
+	}
+	id := PublicID(body.Key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if h := s.rooms[code]; h != nil {
-		if _, here := h.members[body.ID]; here {
-			delete(h.members, body.ID)
+	if h := s.rooms[code]; h != nil && h.members[id] != nil {
+		s.removeLocked(h, id)
+		if len(h.members) == 0 {
+			delete(s.rooms, code)
+		} else {
 			s.broadcastLocked(code, h)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// events streams the room to one watcher: the whole room straight away,
-// then again every time it changes, with a comment line now and then so
-// idle connections stay open through proxies.
+// events streams a room to one of its members: the whole room straight
+// away, then again every time it changes, with a comment line now and then
+// so idle connections stay open through proxies. Only members can watch,
+// one stream each, and the stream ends when they leave or go quiet.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	code, ok := NormalizeCode(r.PathValue("code"))
+	code, ok := roomCode(w, r)
 	if !ok {
-		http.Error(w, "that isn't a room code", http.StatusBadRequest)
+		return
+	}
+	key := r.Header.Get(keyHeader)
+	if !ValidKey(key) {
+		http.Error(w, "send your key", http.StatusUnauthorized)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -195,21 +312,37 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-
-	ch := make(chan Snapshot, 1)
-	s.mu.Lock()
-	h := s.hubLocked(code)
-	if h == nil || len(h.subs) >= maxSubs {
-		s.mu.Unlock()
-		http.Error(w, "too busy", http.StatusServiceUnavailable)
+	ip := clientIP(r, s.opts.ProxyHops)
+	if !s.limit.open(ip, s.now()) {
+		http.Error(w, "too many open streams", http.StatusTooManyRequests)
 		return
 	}
-	h.subs[ch] = struct{}{}
+	defer s.limit.close(ip)
+
+	id := PublicID(key)
+	wt := &watcher{ch: make(chan Snapshot, 1), done: make(chan struct{})}
+	s.mu.Lock()
+	h := s.rooms[code]
+	var mem *member
+	if h != nil {
+		mem = h.members[id]
+	}
+	if mem == nil {
+		s.mu.Unlock()
+		http.Error(w, "join the room first", http.StatusForbidden)
+		return
+	}
+	if mem.watch != nil {
+		mem.watch.stop() // a newer stream replaces the old one
+	}
+	mem.watch = wt
 	first := s.snapshotLocked(code, h)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(h.subs, ch)
+		if mem.watch == wt {
+			mem.watch = nil
+		}
 		s.mu.Unlock()
 	}()
 
@@ -236,7 +369,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case snap := <-ch:
+		case <-wt.done:
+			return
+		case snap := <-wt.ch:
 			if send(snap) != nil {
 				return
 			}
@@ -250,42 +385,43 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // snapshotLocked is the room as of now. Clocks of burning fires are moved
-// on by the time since each member last reported, so watchers can count
-// on from here without anyone's clocks needing to agree.
+// on by the time since each member last reported, so watchers can count on
+// from here without anyone's clocks needing to agree.
 func (s *Server) snapshotLocked(code string, h *hub) Snapshot {
 	now := s.now()
-	snap := Snapshot{Code: code, Members: make([]Presence, 0, len(h.members))}
-	for _, m := range h.members {
-		p := m.p
-		if p.Lit {
-			since := now.Sub(m.seen).Milliseconds()
-			p.ElapsedMS += since
-			p.TodayMS += since
+	snap := Snapshot{Code: code, Members: make([]Member, 0, len(h.members))}
+	for _, mem := range h.members {
+		m := mem.m
+		if m.Lit {
+			m.ElapsedMS += now.Sub(mem.seen).Milliseconds()
 		}
-		snap.Members = append(snap.Members, p)
+		snap.Members = append(snap.Members, m)
 	}
 	sort.Slice(snap.Members, func(i, j int) bool {
 		a, b := snap.Members[i], snap.Members[j]
 		if a.Name != b.Name {
-			return a.Name < b.Name
+			return strings.ToLower(a.Name) < strings.ToLower(b.Name)
 		}
 		return a.ID < b.ID
 	})
 	return snap
 }
 
-// broadcastLocked sends the room to every watcher. A watcher that hasn't
-// read the last one yet gets this one instead, since only the latest
-// matters.
+// broadcastLocked sends the room to every member watching it. A watcher
+// that hasn't read the last one yet gets this one instead, since only the
+// latest matters.
 func (s *Server) broadcastLocked(code string, h *hub) {
 	snap := s.snapshotLocked(code, h)
-	for ch := range h.subs {
+	for _, mem := range h.members {
+		if mem.watch == nil {
+			continue
+		}
 		select {
-		case <-ch:
+		case <-mem.watch.ch:
 		default:
 		}
 		select {
-		case ch <- snap:
+		case mem.watch.ch <- snap:
 		default:
 		}
 	}

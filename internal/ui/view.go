@@ -327,11 +327,12 @@ func (m Model) inputLine(cw int) string {
 
 // hintLine shows the keys that do something right now.
 func (m Model) hintLine() string {
-	if m.notice != "" {
-		return m.sty.accent.Render(ansi.Truncate(m.notice, cardWidth, "…"))
-	}
+	// A failed save matters more than any notice.
 	if m.err != nil {
 		return m.sty.accent.Render(ansi.Truncate("can't save: "+m.err.Error(), cardWidth, "…"))
+	}
+	if m.notice != "" {
+		return m.sty.accent.Render(ansi.Truncate(m.notice, cardWidth, "…"))
 	}
 	var h string
 	onTask := m.cursor >= 0 && m.cursor < m.inputRow()

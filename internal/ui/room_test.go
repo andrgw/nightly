@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -108,13 +109,13 @@ func TestStartingAndLeavingARoom(t *testing.T) {
 
 	// What's shared: the fire and counts, never the task text.
 	p := c.last()
-	if !p.Lit || p.ElapsedMS != (30*time.Minute).Milliseconds() || p.Done != 1 || p.Total != 1 || p.ID == "" {
+	if !p.Lit || p.ElapsedMS != (30*time.Minute).Milliseconds() || p.Done != 1 || p.Total != 1 || !room.ValidKey(p.Key) {
 		t.Errorf("shared presence = %+v", p)
 	}
 
 	// The room shows up beside the fire.
-	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: c.code, Members: []room.Presence{
-		p,
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: c.code, Members: []room.Member{
+		{ID: room.PublicID(p.Key), Name: p.Name, Lit: true},
 		{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, ElapsedMS: (62 * time.Minute).Milliseconds(), Level: 3, Done: 2, Total: 5},
 		{ID: "cccccccccccccccc", Name: "leo"},
 	}}})
@@ -148,8 +149,8 @@ func TestStartingAndLeavingARoom(t *testing.T) {
 
 func TestJoiningByCodeAndRejoiningLater(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
-	rh.command("/join k7q-2xm")
-	if len(rh.conns) != 1 || rh.conns[0].code != "k7q2xm" {
+	rh.command("/join k7q2-xm4p")
+	if len(rh.conns) != 1 || rh.conns[0].code != "k7q2xm4p" {
 		t.Fatal("/join should connect to the typed code")
 	}
 	rh.command("/join nope")
@@ -158,15 +159,15 @@ func TestJoiningByCodeAndRejoiningLater(t *testing.T) {
 	}
 
 	// Next launch rejoins the saved room.
-	again := newRoomHarness(t, &study.State{Room: "k7q2xm", ID: "aaaaaaaaaaaaaaaa"}, "http://rooms.test")
-	if len(again.conns) != 1 || again.conns[0].code != "k7q2xm" {
+	again := newRoomHarness(t, &study.State{Room: "k7q2xm4p", Key: room.NewKey()}, "http://rooms.test")
+	if len(again.conns) != 1 || again.conns[0].code != "k7q2xm4p" {
 		t.Fatal("should rejoin the room from last time")
 	}
 }
 
 func TestNamesAndUnknownCommands(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
-	rh.command("/join k7q2xm")
+	rh.command("/join k7q2xm4p")
 	rh.command("/name  Maya  R ")
 	if rh.m.st.Name != "Maya R" || rh.conns[0].last().Name != "Maya R" {
 		t.Fatalf("name = %q, shared %q", rh.m.st.Name, rh.conns[0].last().Name)
@@ -179,9 +180,9 @@ func TestNamesAndUnknownCommands(t *testing.T) {
 
 func TestRoomListMovesUnderTheClockWhenNarrow(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
-	rh.command("/join k7q2xm")
+	rh.command("/join k7q2xm4p")
 	c := rh.conns[0]
-	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: "k7q2xm", Members: []room.Presence{
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: "k7q2xm4p", Members: []room.Member{
 		{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, Level: 2},
 	}}})
 	for _, w := range []int{100, 50} {
@@ -204,24 +205,80 @@ func TestRoomListMovesUnderTheClockWhenNarrow(t *testing.T) {
 
 func TestComingAndGoingIsNoted(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
-	rh.command("/join k7q2xm")
+	rh.command("/join k7q2xm4p")
 	c := rh.conns[0]
-	me := room.Presence{ID: rh.m.st.ID, Name: "me"}
-	maya := room.Presence{ID: "bbbbbbbbbbbbbbbb", Name: "maya"}
-	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Presence{me}}})
-	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Presence{maya, me}}})
+	me := room.Member{ID: rh.m.me(), Name: "me"}
+	maya := room.Member{ID: "bbbbbbbbbbbbbbbb", Name: "maya"}
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Member{me}}})
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Member{maya, me}}})
 	if !strings.Contains(rh.screen(), "maya sat down by the fire") {
 		t.Fatalf("expected a join notice:\n%s", rh.screen())
 	}
-	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Presence{me}}})
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Member{me}}})
 	if !strings.Contains(rh.screen(), "maya headed off") {
 		t.Fatalf("expected a leave notice:\n%s", rh.screen())
 	}
 }
 
+func TestYourNameStaysPrivateUntilYouSetOne(t *testing.T) {
+	t.Setenv("USER", "realloginname")
+	rh := newRoomHarness(t, nil, "http://rooms.test")
+	rh.command("/room")
+	if got := rh.conns[0].last().Name; got != "someone" {
+		t.Errorf("shared name %q, want someone", got)
+	}
+	if !strings.Contains(rh.screen(), "/name") {
+		t.Errorf("joining without a name should suggest /name:\n%s", rh.screen())
+	}
+}
+
+func TestAFullRoomIsLeft(t *testing.T) {
+	rh := newRoomHarness(t, nil, "http://rooms.test")
+	rh.command("/join k7q2xm4p")
+	c := rh.conns[0]
+	if cmd := rh.send(roomMsg{conn: c, u: room.Update{Status: room.Offline, Err: room.ErrFull}, ok: true}); cmd != nil {
+		t.Error("should stop listening to a full room")
+	}
+	if rh.m.conn != nil || rh.m.st.Room != "" || !strings.Contains(rh.screen(), "that room is full") {
+		t.Fatalf("a full room should be left with a note:\n%s", rh.screen())
+	}
+}
+
+func TestBusyRoomsMakeOneNote(t *testing.T) {
+	rh := newRoomHarness(t, nil, "http://rooms.test")
+	rh.command("/join k7q2xm4p")
+	c := rh.conns[0]
+	me := room.Member{ID: rh.m.me(), Name: "me"}
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: []room.Member{me}}})
+	crowd := []room.Member{me}
+	for i := 0; i < 5; i++ {
+		crowd = append(crowd, room.Member{ID: strings.Repeat(string("abcde"[i]), 16), Name: "x"})
+	}
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Members: crowd}})
+	if !strings.Contains(rh.screen(), "5 people came and went") {
+		t.Fatalf("expected one note for the crowd:\n%s", rh.screen())
+	}
+}
+
+func TestSaveErrorsBeatNotices(t *testing.T) {
+	rh := newRoomHarness(t, nil, "http://rooms.test")
+	rh.m.save = func(*study.State) error { return errors.New("disk full") }
+	rh.command("/join k7q2xm4p")
+	if !strings.Contains(rh.screen(), "can't save: disk full") {
+		t.Fatalf("a save error should show over notices:\n%s", rh.screen())
+	}
+}
+
+func TestJunkSavedRoomsAreIgnored(t *testing.T) {
+	rh := newRoomHarness(t, &study.State{Room: "\x1b]0;pwned\x07"}, "http://rooms.test")
+	if len(rh.conns) != 0 || rh.m.st.Room != "" {
+		t.Fatal("a saved room that isn't a code must not be used")
+	}
+}
+
 func TestDemoModeKeepsRoomsOff(t *testing.T) {
 	rh := &roomHarness{harness: &harness{now: t0}}
-	rh.m = New(Options{State: &study.State{Room: "k7q2xm"}, Theme: theme.Dark, Server: "http://rooms.test", Demo: true,
+	rh.m = New(Options{State: &study.State{Room: "k7q2xm4p"}, Theme: theme.Dark, Server: "http://rooms.test", Demo: true,
 		Dial: func(string, string, room.Presence) RoomConn { t.Fatal("demo mode must not dial"); return nil }})
 	rh.send(tea.WindowSizeMsg{Width: 100, Height: 34})
 	rh.command("/room")
@@ -232,10 +289,10 @@ func TestDemoModeKeepsRoomsOff(t *testing.T) {
 
 func TestNewsFromAnOldRoomIsIgnored(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
-	rh.command("/join k7q2xm")
+	rh.command("/join k7q2xm4p")
 	old := rh.conns[0]
-	rh.command("/join abcdef")
-	if cmd := rh.send(roomMsg{conn: old, u: room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: "k7q2xm"}}, ok: true}); cmd != nil {
+	rh.command("/join abcdefgh")
+	if cmd := rh.send(roomMsg{conn: old, u: room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: "k7q2xm4p"}}, ok: true}); cmd != nil {
 		t.Error("should stop listening to a room we've left")
 	}
 	if rh.m.snap != nil {

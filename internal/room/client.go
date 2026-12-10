@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +29,7 @@ const (
 type Update struct {
 	Status Status
 	// Snapshot is the room as of At, or nil if only the status changed.
+	// It has been tidied, so it's safe to show whatever the server sent.
 	Snapshot *Snapshot
 	// At is when the update arrived, by the local clock. Burning fires'
 	// clocks count on from here.
@@ -43,7 +46,13 @@ const (
 	// stallAfter is how long a stream may go silent before the client
 	// gives up on it and reconnects. The server pings more often.
 	stallAfter = 50 * time.Second
+	// maxEvent caps one streamed update. A whole room is a few kilobytes;
+	// anything bigger is a broken or hostile server.
+	maxEvent = 64 << 10
 )
+
+// ErrFull means the room already has MaxMembers people in it.
+var ErrFull = errors.New("that room is full")
 
 // Client keeps one person in a room: it watches the room's stream and sends
 // their presence whenever it changes, plus a heartbeat. It reconnects on its
@@ -54,6 +63,8 @@ type Client struct {
 	stream     *http.Client
 	updates    chan Update
 	poke       chan struct{}
+	shared     chan struct{} // closed once the first presence has been sent
+	shareDone  chan struct{} // closed when share has stopped
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -66,17 +77,29 @@ type Client struct {
 // Join connects to the room code on server, sharing me.
 func Join(server, code string, me Presence) *Client {
 	ctx, cancel := context.WithCancel(context.Background())
+	// Streams stay open for as long as the room does, so they get no
+	// overall timeout, only limits on connecting and on the first reply.
+	streaming := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+	}
+	// Never follow redirects: one could carry the key to another host.
+	noRedirects := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c := &Client{
-		base:    BaseURL(server),
-		code:    code,
-		posts:   &http.Client{Timeout: 10 * time.Second},
-		stream:  &http.Client{},
-		updates: make(chan Update, 8),
-		poke:    make(chan struct{}, 1),
-		ctx:     ctx,
-		cancel:  cancel,
-		me:      me,
-		meAt:    time.Now(),
+		base:      BaseURL(server),
+		code:      code,
+		posts:     &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirects},
+		stream:    &http.Client{Transport: streaming, CheckRedirect: noRedirects},
+		updates:   make(chan Update, 8),
+		poke:      make(chan struct{}, 1),
+		shared:    make(chan struct{}),
+		shareDone: make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
+		me:        me,
+		meAt:      time.Now(),
 	}
 	c.wg.Add(2)
 	go c.watch()
@@ -88,14 +111,32 @@ func Join(server, code string, me Presence) *Client {
 	return c
 }
 
+// CheckServer reports whether server can be used as a room server: an http
+// or https URL with a host, or a bare host name.
+func CheckServer(server string) error {
+	s := strings.TrimSpace(server)
+	if !strings.Contains(s, "://") {
+		s = BaseURL(s)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("%q isn't a server address; try something like rooms.example.com", server)
+	}
+	return nil
+}
+
 // BaseURL turns what someone typed for a server into a URL: a bare host
-// gets https, or http when it's this machine.
+// gets https, or plain http only when it's this machine.
 func BaseURL(server string) string {
 	s := strings.TrimRight(strings.TrimSpace(server), "/")
 	if s == "" || strings.Contains(s, "://") {
 		return s
 	}
-	if strings.HasPrefix(s, "localhost") || strings.HasPrefix(s, "127.0.0.1") || strings.HasPrefix(s, "[::1]") {
+	host := s
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); host == "localhost" || (ip != nil && ip.IsLoopback()) {
 		return "http://" + s
 	}
 	return "https://" + s
@@ -123,12 +164,18 @@ func (c *Client) Send(p Presence) {
 // it, and stops the client.
 func (c *Client) Leave() {
 	c.cancel()
+	// Let any heartbeat already on its way finish first, so it can't
+	// arrive after the goodbye and put us back in the room.
+	select {
+	case <-c.shareDone:
+	case <-time.After(2 * time.Second):
+	}
 	c.mu.Lock()
-	id := c.me.ID
+	key := c.me.Key
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	body, _ := json.Marshal(map[string]string{"id": id})
+	body, _ := json.Marshal(map[string]string{"key": key})
 	c.post(ctx, "leave", body)
 }
 
@@ -144,23 +191,27 @@ func (c *Client) emit(u Update) {
 // heartbeat.
 func (c *Client) share() {
 	defer c.wg.Done()
+	defer close(c.shareDone)
 	t := time.NewTicker(heartbeat)
 	defer t.Stop()
+	first := true
 	for {
 		c.mu.Lock()
 		p, at := c.me, c.meAt
 		c.mu.Unlock()
 		if p.Lit {
-			since := time.Since(at).Milliseconds()
-			p.ElapsedMS += since
-			p.TodayMS += since
+			p.ElapsedMS += time.Since(at).Milliseconds()
 		}
 		body, _ := json.Marshal(p)
 		if err := c.post(c.ctx, "presence", body); err != nil && c.ctx.Err() == nil {
 			var refused refusal
-			if errors.As(err, &refused) {
+			if errors.Is(err, ErrFull) || errors.As(err, &refused) {
 				c.emit(Update{Status: Offline, Err: err})
 			}
+		}
+		if first {
+			first = false
+			close(c.shared) // the room exists now, so watching can start
 		}
 		select {
 		case <-c.ctx.Done():
@@ -188,7 +239,10 @@ func (c *Client) post(ctx context.Context, what string, body []byte) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
+	switch {
+	case resp.StatusCode == http.StatusConflict:
+		return ErrFull
+	case resp.StatusCode >= 300:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 		return refusal{strings.TrimSpace(string(msg))}
 	}
@@ -199,6 +253,11 @@ func (c *Client) post(ctx context.Context, what string, body []byte) error {
 // it drops.
 func (c *Client) watch() {
 	defer c.wg.Done()
+	select {
+	case <-c.shared:
+	case <-c.ctx.Done():
+		return
+	}
 	wait := time.Second
 	for c.ctx.Err() == nil {
 		c.emit(Update{Status: Connecting})
@@ -229,12 +288,23 @@ func (c *Client) follow() error {
 		return err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	c.mu.Lock()
+	req.Header.Set(keyHeader, c.me.Key)
+	c.mu.Unlock()
 	resp, err := c.stream.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusForbidden {
+			// We aren't in the room (yet, or any more): send presence now
+			// rather than waiting for the next heartbeat.
+			select {
+			case c.poke <- struct{}{}:
+			default:
+			}
+		}
 		return fmt.Errorf("the server said %s", resp.Status)
 	}
 
@@ -243,7 +313,7 @@ func (c *Client) follow() error {
 	defer stall.Stop()
 
 	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	sc.Buffer(make([]byte, 0, 4<<10), maxEvent+64)
 	var data strings.Builder
 	for sc.Scan() {
 		stall.Reset(stallAfter)
@@ -252,11 +322,15 @@ func (c *Client) follow() error {
 		case line == "" && data.Len() > 0:
 			var snap Snapshot
 			if err := json.Unmarshal([]byte(data.String()), &snap); err == nil {
+				snap.tidy() // never trust what a server sends
 				c.emit(Update{Status: Live, Snapshot: &snap})
 			}
 			data.Reset()
 		case strings.HasPrefix(line, "data:"):
 			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			if data.Len() > maxEvent {
+				return errors.New("the server sent too much")
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {

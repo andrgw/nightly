@@ -1,8 +1,8 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -117,7 +117,11 @@ func (m *Model) join(code string) tea.Cmd {
 	m.connect(code)
 	m.st.Room = code
 	m.persist()
-	m.say("joined room %s · share the code to study together", code)
+	if m.st.Name == "" {
+		m.say("joined room %s · /name <your name> so friends know it's you", code)
+	} else {
+		m.say("joined room %s · share the code to study together", code)
+	}
 	return listen(m.conn)
 }
 
@@ -145,16 +149,17 @@ func (m Model) Close() {
 	}
 }
 
-// name is how you appear to your room.
+// name is how you appear to your room: the name you set with /name, or
+// "someone". Nothing about you is shared unless you choose to.
 func (m *Model) name() string {
-	if m.st.Name != "" {
-		return m.st.Name
-	}
-	if u := room.CleanName(strings.ToLower(os.Getenv("USER"))); u != "" {
-		return u
+	if n := room.CleanName(m.st.Name); n != "" {
+		return n
 	}
 	return "someone"
 }
+
+// me is your public id in the room.
+func (m *Model) me() string { return room.PublicID(m.st.Key) }
 
 // presence is what you share with your room: never your tasks, only how
 // many there are.
@@ -167,12 +172,11 @@ func (m *Model) presence() room.Presence {
 		}
 	}
 	p := room.Presence{
-		ID:      m.st.ID,
-		Name:    m.name(),
-		Lit:     m.st.Lit(),
-		TodayMS: m.st.Today(now).Milliseconds(),
-		Done:    done,
-		Total:   len(m.st.Tasks),
+		Key:   m.st.Key,
+		Name:  m.name(),
+		Lit:   m.st.Lit(),
+		Done:  done,
+		Total: len(m.st.Tasks),
 	}
 	if p.Lit {
 		p.ElapsedMS = m.st.Elapsed(now).Milliseconds()
@@ -192,6 +196,11 @@ func (m *Model) onRoom(msg roomMsg) tea.Cmd {
 	if m.conn == nil || msg.conn != m.conn || !msg.ok {
 		return nil // news from a room we've left
 	}
+	if errors.Is(msg.u.Err, room.ErrFull) {
+		m.leave()
+		m.say("that room is full")
+		return nil
+	}
 	m.roomStatus, m.roomErr = msg.u.Status, msg.u.Err
 	if msg.u.Snapshot != nil {
 		if m.snap != nil {
@@ -202,33 +211,47 @@ func (m *Model) onRoom(msg roomMsg) tea.Cmd {
 	return listen(m.conn)
 }
 
-// greet notes who came and went between two snapshots of the room.
+// greet notes who came and went between two snapshots of the room. A
+// burst of comings and goings becomes one note, so a busy room can't
+// flood the hint line.
 func (m *Model) greet(before, after *room.Snapshot) {
+	me := m.me()
 	was := map[string]string{}
 	for _, p := range before.Members {
 		was[p.ID] = p.Name
 	}
+	var came []string
 	for _, p := range after.Members {
-		if _, ok := was[p.ID]; !ok && p.ID != m.st.ID {
-			m.say("%s sat down by the fire", p.Name)
+		if _, ok := was[p.ID]; !ok && p.ID != me {
+			came = append(came, p.Name)
 		}
 		delete(was, p.ID)
 	}
+	var went []string
 	for id, name := range was {
-		if id != m.st.ID {
-			m.say("%s headed off", name)
+		if id != me {
+			went = append(went, name)
 		}
+	}
+	switch {
+	case len(came)+len(went) > 1:
+		m.say("%d people came and went", len(came)+len(went))
+	case len(came) == 1:
+		m.say("%s sat down by the fire", came[0])
+	case len(went) == 1:
+		m.say("%s headed off", went[0])
 	}
 }
 
 // others are the people in the room besides you.
-func (m Model) others() []room.Presence {
+func (m Model) others() []room.Member {
 	if m.snap == nil {
 		return nil
 	}
-	var out []room.Presence
+	me := m.me()
+	var out []room.Member
 	for _, p := range m.snap.Members {
-		if p.ID != m.st.ID {
+		if p.ID != me {
 			out = append(out, p)
 		}
 	}
@@ -245,8 +268,6 @@ func (m Model) roomLines() []string {
 	switch {
 	case m.roomStatus == room.Live && m.snap != nil:
 		head += fmt.Sprintf(" · %d here", len(m.snap.Members))
-	case m.roomStatus == room.Offline && m.roomErr != nil && strings.Contains(m.roomErr.Error(), "full"):
-		head += " · full"
 	case m.roomStatus == room.Offline:
 		head += " · offline"
 	default:
@@ -270,7 +291,7 @@ func (m Model) roomLines() []string {
 // miniFires are the little fires in the room list, by growth level.
 var miniFires = [...]string{"   .", "   ,", "   (", "  ()", " (()", "(())", "(())"}
 
-func (m Model) memberLine(p room.Presence) string {
+func (m Model) memberLine(p room.Member) string {
 	fire := m.sty.faint.Render(miniFires[0])
 	clock := m.sty.dim.Render(padRight("out", clockWidth))
 	if p.Lit {

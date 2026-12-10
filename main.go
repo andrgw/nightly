@@ -28,9 +28,14 @@ import (
 	"github.com/andrgw/nightly/internal/ui"
 )
 
-// demoSpeed is how much faster the clock runs in demo mode: a minute a
-// second, so the fire reaches full size in about four minutes.
-const demoSpeed = 60
+const (
+	// demoSpeed is how much faster the clock runs in demo mode: a minute
+	// a second, so the fire reaches full size in about four minutes.
+	demoSpeed = 60
+	// renderProxies is how many proxies Render puts in front of a
+	// service, each adding to X-Forwarded-For.
+	renderProxies = 1
+)
 
 // defaultServer is the room server used when none is configured. Builds
 // can point somewhere else:
@@ -177,6 +182,9 @@ func run(cfg config) error {
 
 	// Remember room settings given on the command line.
 	if cfg.server != "" {
+		if err := room.CheckServer(cfg.server); err != nil {
+			return err
+		}
 		st.Server = room.BaseURL(cfg.server)
 	}
 	if cfg.name != "" {
@@ -194,13 +202,19 @@ func run(cfg config) error {
 		}
 	}
 
+	server := firstOf(os.Getenv("NIGHTLY_SERVER"), st.Server, defaultServer)
+	if server != "" {
+		if err := room.CheckServer(server); err != nil {
+			return fmt.Errorf("room server: %w", err)
+		}
+	}
 	m := ui.New(ui.Options{
 		State:  st,
 		Save:   save,
 		Now:    now,
 		Theme:  cfg.th,
 		Seed:   rand.Uint32(),
-		Server: firstOf(os.Getenv("NIGHTLY_SERVER"), st.Server, defaultServer),
+		Server: server,
 		Demo:   cfg.demo,
 	})
 	final, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
@@ -239,7 +253,12 @@ func firstOf(vals ...string) string {
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", "", "address to listen on (default :$PORT, or :8080)")
+	proxies := fs.Int("proxies", 0, "how many reverse proxies are in front, each adding to X-Forwarded-For (GET /whoami shows the address used)")
 	fs.Parse(args)
+	// Render sets $RENDER and always runs services behind its proxies.
+	if *proxies == 0 && os.Getenv("RENDER") != "" {
+		*proxies = renderProxies
+	}
 	if *addr == "" {
 		*addr = ":8080"
 		if p := os.Getenv("PORT"); p != "" {
@@ -249,16 +268,22 @@ func serve(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	rooms := room.NewServer()
+	rooms := room.NewServer(room.ServerOptions{ProxyHops: *proxies})
 	go rooms.Run(ctx)
 	hs := &http.Server{
 		Addr:              *addr,
 		Handler:           rooms.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		// Streams end when the server shuts down.
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+		// No WriteTimeout: room streams stay open. They end when the
+		// server shuts down.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -268,5 +293,6 @@ func serve(args []string) error {
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-stopped // let open requests finish
 	return nil
 }

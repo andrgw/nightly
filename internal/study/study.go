@@ -3,13 +3,18 @@
 package study
 
 import (
-	"strings"
 	"time"
-	"unicode"
+
+	"github.com/andrgw/nightly/internal/text"
 )
 
-// MaxTaskLen caps a task's length in characters.
-const MaxTaskLen = 120
+const (
+	// MaxTaskLen caps a task's length in characters.
+	MaxTaskLen = 120
+	// maxHistory caps how many past fires are kept, so the state file
+	// stays small. That's years of studying.
+	maxHistory = 2000
+)
 
 // Task is one thing to get done while the fire burns.
 type Task struct {
@@ -42,9 +47,9 @@ type State struct {
 	// History holds every fire that has been put out, oldest first.
 	History []Session `json:"history,omitempty"`
 
-	// For studying with others: who you are to your room, the room you're
-	// in, and the server that relays it.
-	ID     string `json:"id,omitempty"`
+	// For studying with others: your secret room key, the name your room
+	// sees, the room you're in, and the server that relays it.
+	Key    string `json:"key,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Room   string `json:"room,omitempty"`
 	Server string `json:"server,omitempty"`
@@ -72,6 +77,9 @@ func (s *State) PutOut(now time.Time) Session {
 	}
 	sess := Session{Start: s.LitAt, End: now, Tasks: s.Tasks}
 	s.History = append(s.History, sess)
+	if over := len(s.History) - maxHistory; over > 0 {
+		s.History = append(s.History[:0:0], s.History[over:]...)
+	}
 	s.LitAt = time.Time{}
 	s.Tasks = nil
 	return sess
@@ -155,17 +163,12 @@ func (s *State) DoneToday(now time.Time) int {
 	return n
 }
 
-// dayStart is 4am local time on the study day t belongs to.
+// dayStart is 4am local time on the study day t belongs to. Days roll over
+// at 4am, so a late night that runs past midnight still belongs to the
+// evening it started in.
 func dayStart(t time.Time) time.Time {
 	y, m, d := t.Add(-4 * time.Hour).Date()
 	return time.Date(y, m, d, 4, 0, 0, 0, t.Location())
-}
-
-// StudyDay names the day a moment counts toward. Days roll over at 4am, so
-// a late night that runs past midnight still belongs to the evening it
-// started in.
-func StudyDay(t time.Time) string {
-	return dayStart(t).Format(time.DateOnly)
 }
 
 // growth lists how much study in a day it takes to reach each fire size.
@@ -199,16 +202,20 @@ func Size(level int) float64 {
 	return 0.22 + 0.78*float64(level-1)/float64(MaxLevel-1)
 }
 
-// CleanTask collapses whitespace and control characters (a pasted newline,
-// say) into single spaces and caps the length.
-func CleanTask(text string) string {
-	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}), " ")
-	if r := []rune(text); len(r) > MaxTaskLen {
-		text = strings.TrimSpace(string(r[:MaxTaskLen]))
+// CleanTask makes task text safe to keep and show: whitespace collapses to
+// single spaces, characters that aren't printable (terminal escape codes,
+// invisible formatting) are dropped, and the length is capped.
+func CleanTask(s string) string { return text.Clean(s, MaxTaskLen) }
+
+// tidy cleans state loaded from disk, in case the file was edited by hand.
+func (s *State) tidy() {
+	kept := s.Tasks[:0]
+	for _, t := range s.Tasks {
+		if t.Text = CleanTask(t.Text); t.Text != "" {
+			kept = append(kept, t)
+		}
 	}
-	return text
+	s.Tasks = kept
 }
 
 func countDone(ts []Task) int {
