@@ -1,6 +1,6 @@
 // Package fire draws an animated ASCII campfire: a loose, messy fire
-// licking up through a pile of sticks in a ring of rocks, embers drifting
-// off to the sides, and the rocks nearest the flames warming in their light.
+// licking up through a pile of sticks in a pit of rocks, embers drifting off
+// to the sides, and the rocks nearest the flames warming in their light.
 //
 // Rendering is a pure function of a Frame: the same size, time and seed
 // always give the same picture. Nothing is kept between frames, which keeps
@@ -47,11 +47,12 @@ const (
 	// Width is the picture's width in columns. It never changes, so the
 	// layout around the fire stays put while the fire grows.
 	Width = 40
-	// MaxRows is the tallest the picture gets: the ring of rocks plus room
-	// above it for the flames to rise into.
-	MaxRows = 17
-	// MinRows is the shortest picture that still shows the whole fire pit.
-	MinRows = 9
+	// MaxRows is the tallest the picture gets: the fire pit plus room above
+	// it for the flames to rise into.
+	MaxRows = 15
+	// MinRows is the shortest picture that still shows the whole fire pit
+	// with a little flame.
+	MinRows = 8
 	// MaxHeat is the hottest heat level.
 	MaxHeat = 8
 	// MaxLight is the brightest firelight level.
@@ -85,54 +86,35 @@ type sprite struct {
 	art      []string
 }
 
-// ring is a fire pit seen from a little above: a circle of rocks with the
-// log pile in the middle and ash and pebbles about. Rocks at the back sit
-// higher and smaller than rocks in front, so the circle reads in
-// perspective. Rows count from the top of the ring.
-type ring struct {
+// pit is the fire pit seen from a little above: small rocks along the back,
+// half hidden by the flames, bigger ones at the sides and front, the log
+// pile in the middle and ash and pebbles about. Rows count from the top of
+// the pit.
+type pit struct {
 	rows   int // height
 	floor  int // the row the logs lie on and the flames rise from
 	rocks  []sprite
+	twigs  []sprite // loose sticks among the rocks
 	ground []string
 }
 
 var (
-	bigRing = ring{
-		rows: 11, floor: 5,
+	firePit = pit{
+		rows: 5, floor: 1,
 		rocks: []sprite{
-			{0, 11, []string{"(__)"}}, {0, 18, []string{"(_)"}}, {0, 25, []string{".-."}},
-			{1, 6, []string{".-."}}, {1, 30, []string{"(__)"}},
-			{2, 3, []string{"(_)"}}, {2, 34, []string{"(_)"}},
-			{4, 1, []string{" ,-.", "(__)"}}, {4, 35, []string{".-.", "(__)"}},
-			{6, 0, []string{" .-. ", "(___)"}}, {6, 35, []string{" .-.", "(___)"}},
-			{8, 2, []string{" .--. ", "(____)"}}, {8, 32, []string{" ,--. ", "(____)"}},
-			{9, 8, []string{" .-^-. ", "(_____)"}}, {9, 26, []string{" .---. ", "(_____)"}},
-			{10, 14, []string{" .--. ", "(____)"}}, {10, 20, []string{" ,---. ", "(_____)"}},
+			// Behind the fire.
+			{0, 8, []string{"(__)"}}, {0, 13, []string{"(_)"}}, {0, 25, []string{"(_)"}}, {0, 29, []string{"(__)"}},
+			// At the sides.
+			{2, 0, []string{" .--. ", "(____)"}}, {2, 35, []string{" .-. ", "(___)"}},
+			// In front.
+			{3, 7, []string{" .-^-. ", "(_____)"}}, {3, 14, []string{" ,--. ", "(____)"}},
+			{3, 22, []string{" .---. ", "(_____)"}}, {3, 29, []string{" .-. ", "(___)"}},
 		},
-		ground: []string{
-			"", "", "", ".", "", "",
-			"        .   ,          `    .   '      ",
-			"          `      . ,      .            ",
-			"                   '   .               ",
-			"",
-			"  ,                                  . ",
-		},
-	}
-	smallRing = ring{
-		rows: 7, floor: 2,
-		rocks: []sprite{
-			{0, 12, []string{"(__)"}}, {0, 19, []string{"(_)"}}, {0, 25, []string{".-."}},
-			{1, 5, []string{".-."}}, {1, 31, []string{"(__)"}},
-			{3, 1, []string{" ,-.", "(__)"}}, {3, 35, []string{".-.", "(__)"}},
-			{5, 2, []string{" .--. ", "(____)"}}, {5, 32, []string{" ,--. ", "(____)"}},
-			{6, 9, []string{" .-^-. ", "(_____)"}}, {6, 25, []string{" .---. ", "(_____)"}},
-			{6, 16, []string{" .--. ", "(____)"}},
-		},
+		twigs: []sprite{{3, 20, []string{"~="}}},
 		ground: []string{
 			"", "", "",
-			"         .   ,        `   .   '         ",
-			"", "",
-			" ,                                    .",
+			"'                                     ` ",
+			"  .   '                       ,   .  .  ",
 		},
 	}
 
@@ -149,15 +131,12 @@ var (
 	}
 )
 
-// Render draws the frame into a picture rows tall (at most MaxRows). Tall
-// pictures get the big ring of rocks; every row is exactly Width cells.
+// Render draws the frame into a picture rows tall (at most MaxRows). Every
+// row is exactly Width cells.
 func Render(f Frame, rows int) [][]Cell {
 	rows = max(0, min(rows, MaxRows))
-	rg := smallRing
-	if rows >= bigRing.rows+3 {
-		rg = bigRing
-	}
-	// Draw at least the whole ring, then crop to the rows asked for.
+	rg := firePit
+	// Draw at least the whole pit, then crop to the rows asked for.
 	full := max(rows, rg.rows)
 	g := newGrid(full, Width)
 	top := full - rg.rows
@@ -169,6 +148,7 @@ func Render(f Frame, rows int) [][]Cell {
 	drawSmoke(g, floor, f)
 	drawFlame(g, floor, f, s)
 	drawLogs(g, floor, f)
+	drawSprites(g, top, rg.twigs, Wood)
 	drawRocks(g, top, rg, false)
 	drawEmbers(g, floor, f, s)
 	drawSparks(g, floor, f, s)
@@ -212,8 +192,22 @@ func drawGround(g grid, top int, lines []string) {
 	}
 }
 
+// drawSprites paints loose pieces of scenery in one kind.
+func drawSprites(g grid, top int, sprites []sprite, kind Kind) {
+	for _, sp := range sprites {
+		for i, line := range sp.art {
+			row := top + sp.row - (len(sp.art) - 1 - i)
+			for j, ch := range []rune(line) {
+				if ch != ' ' && g.inside(row, sp.col+j) {
+					g[row][sp.col+j] = Cell{Ch: ch, Kind: kind}
+				}
+			}
+		}
+	}
+}
+
 // drawRocks paints the rocks behind the fire (back) or in front of it.
-func drawRocks(g grid, top int, rg ring, back bool) {
+func drawRocks(g grid, top int, rg pit, back bool) {
 	for _, sp := range rg.rocks {
 		if (sp.row < rg.floor) != back {
 			continue
@@ -299,7 +293,7 @@ func flameShape(y float64) float64 {
 	if y >= 1 {
 		return 0
 	}
-	return math.Pow(1-y, 0.62) * (0.78 + 0.22*math.Min(1, y/0.2))
+	return math.Pow(1-y, 0.55) * (0.84 + 0.16*math.Min(1, y/0.2))
 }
 
 // flameMetrics converts a size into the fire's height and half-width in

@@ -1,6 +1,6 @@
 // Package theme holds the colors nightly draws with. The fire palette is
-// sampled from a warm, glowing hearth: deep maroon embers, crimson and
-// red-orange flame, and an amber-to-cream core. Each color has a variant for
+// sampled from a warm, glowing hearth: red-orange flame, an orange-to-amber
+// body and a pale glow at the core, among warm brown stones. Each color has a variant for
 // dark and for light terminal backgrounds, because pale yellows that glow on
 // black wash out on white.
 package theme
@@ -44,22 +44,22 @@ var Dark = Theme{
 	Dark: true,
 	Flame: [fire.MaxHeat + 1]lipgloss.Color{
 		"",
-		"#6f2b21", // ember
-		"#9e2a1f",
-		"#d02821", // crimson
-		"#ed442e", // red-orange
-		"#f07238",
-		"#f39933", // orange
-		"#f6b34b", // amber
-		"#ffd38a", // cream core
+		"#b5401f", // ember
+		"#d9482a",
+		"#ed4f2e", // red-orange
+		"#f0642f",
+		"#f37e36", // orange
+		"#f59a38",
+		"#f7b54c", // amber
+		"#ffd98f", // pale glow
 	},
-	Stone:      "#635b56",
-	StoneEdge:  "#857b74",
-	StoneShade: "#3d3734",
+	Stone:      "#6e5a52",
+	StoneEdge:  "#8f7a6f",
+	StoneShade: "#43342f",
 	Wood:       "#8a5a44",
 	WoodShade:  "#5a3426",
 	WoodEnd:    "#b98458",
-	Ground:     "#4a4441",
+	Ground:     "#54443e",
 	Firelight:  "#f07238",
 	Warmth:     0.7,
 	Smoke:      "#5e5a58",
@@ -76,22 +76,22 @@ var Light = Theme{
 	Dark: false,
 	Flame: [fire.MaxHeat + 1]lipgloss.Color{
 		"",
-		"#ecb9a6",
-		"#e3826a",
-		"#d02821", // crimson
-		"#e23d27",
-		"#ed552c",
-		"#f07238",
-		"#f3922f", // orange
-		"#f5a623", // amber core
+		"#f0b494",
+		"#ea8a5f",
+		"#e5532e", // red-orange
+		"#ec5f2c",
+		"#ef7331",
+		"#f2892f", // orange
+		"#f39c2a",
+		"#f5ab25", // amber core
 	},
-	Stone:      "#8a817b",
-	StoneEdge:  "#a9a09a",
-	StoneShade: "#5d5550",
+	Stone:      "#8f7f76",
+	StoneEdge:  "#ab9c93",
+	StoneShade: "#625249",
 	Wood:       "#7a4a35",
 	WoodShade:  "#4e2c20",
 	WoodEnd:    "#a0694a",
-	Ground:     "#bdb5af",
+	Ground:     "#c4b5ac",
 	Firelight:  "#e2552a",
 	Warmth:     0.6,
 	Smoke:      "#b3adaa",
