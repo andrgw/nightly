@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/andrgw/nightly/actions/workflows/ci.yml"><img src="https://github.com/andrgw/nightly/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-mit-blue" alt="mit license"></a>
-  <img src="https://img.shields.io/badge/go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="go 1.24+">
+  <img src="https://img.shields.io/badge/go-1.26%2B-00ADD8?logo=go&logoColor=white" alt="go 1.26+">
 </p>
 
 ## what it does

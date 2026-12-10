@@ -6,7 +6,10 @@ services:
     name: nightly-rooms
     runtime: go
     plan: free
-    buildCommand: go build -o nightly .
+    # go.mod names the Go release to build with, so the server gets Go's
+    # latest security fixes.
+    buildCommand: go build -trimpath -o nightly .
     startCommand: ./nightly serve
     healthCheckPath: /healthz
-    autoDeploy: true
+    # Deploy a push only once its CI checks pass.
+    autoDeployTrigger: checksPass
