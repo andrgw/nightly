@@ -95,8 +95,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "ok\n")
 	})
+	// whoami shows the address the server counts a request as coming
+	// from, and how it got there, to help set ProxyHops.
 	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, clientIP(r, s.opts.ProxyHops)+"\n")
+		fmt.Fprintf(w, "you: %s\nhops: %d\nx-forwarded-for: %s\nremote: %s\n",
+			clientIP(r, s.opts.ProxyHops), s.opts.ProxyHops,
+			strings.Join(r.Header.Values("X-Forwarded-For"), " | "), normalizeIP(r.RemoteAddr))
 	})
 	mux.HandleFunc("POST /rooms/{code}/presence", s.presence)
 	mux.HandleFunc("POST /rooms/{code}/leave", s.leave)
