@@ -65,18 +65,39 @@ func Open(dir string) (*Store, *State, error) {
 // Path is the state file's location.
 func (s *Store) Path() string { return s.path }
 
-// Save writes the state atomically: to a temporary file first, then renamed
-// over the old one, so a crash mid-write can't leave a half-written file.
+// Save writes the state atomically: to a temporary file first, flushed to
+// disk, then renamed over the old one, so neither a crash nor a power cut
+// can leave a half-written or empty file.
 func (s *Store) Save(st *State) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	// Make the rename itself durable.
+	if dir, err := os.Open(filepath.Dir(s.path)); err == nil {
+		dir.Sync()
+		dir.Close()
+	}
+	return nil
 }
 
 // Close releases the lock.

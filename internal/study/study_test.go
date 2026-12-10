@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,6 +82,21 @@ func TestFireLifecycle(t *testing.T) {
 	}
 	if got := s.DoneToday(now); got != 1 {
 		t.Fatalf("DoneToday = %d, want 1", got)
+	}
+}
+
+func TestClocksIgnoreTheMonotonicReading(t *testing.T) {
+	// time.Now carries a monotonic reading that stops while a laptop
+	// sleeps. Kept, it would make a fire's clock skip the sleep until the
+	// next restart.
+	var s State
+	s.Light(time.Now())
+	if strings.Contains(s.LitAt.String(), "m=") {
+		t.Fatalf("LitAt kept a monotonic reading: %v", s.LitAt)
+	}
+	sess := s.PutOut(time.Now())
+	if strings.Contains(sess.End.String(), "m=") {
+		t.Fatalf("End kept a monotonic reading: %v", sess.End)
 	}
 }
 

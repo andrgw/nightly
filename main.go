@@ -1,20 +1,28 @@
 // Command nightly is a small campfire for the corner of your terminal. Light
 // it when you sit down to study, list what you're working on underneath,
-// and watch it grow as the hours add up.
+// and watch it grow as the hours add up. Share a room code and friends see
+// your fire and clock beside theirs.
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"math/rand/v2"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/andrgw/nightly/internal/room"
 	"github.com/andrgw/nightly/internal/study"
 	"github.com/andrgw/nightly/internal/theme"
 	"github.com/andrgw/nightly/internal/ui"
@@ -24,15 +32,21 @@ import (
 // second, so the fire reaches full size in about four minutes.
 const demoSpeed = 60
 
-func main() {
-	demo := flag.Bool("demo", false, "try it with a clock that runs 60x fast; nothing is saved")
-	light := flag.Bool("light", false, "use colors for a light terminal background")
-	dark := flag.Bool("dark", false, "use colors for a dark terminal background")
-	flag.Usage = func() {
-		fmt.Fprint(flag.CommandLine.Output(), `nightly · a campfire for studying
+// defaultServer is the room server used when none is configured. Set it
+// when building a copy to hand out:
+//
+//	go build -ldflags "-X main.defaultServer=https://rooms.example.com"
+var defaultServer = ""
 
-usage: nightly [--demo] [--light | --dark]
+const usage = `nightly · a campfire for studying
 
+usage:
+  nightly [flags]              open your fire
+  nightly join <code>          open it in a friend's room
+  nightly leave                open it and leave your room
+  nightly serve [--addr :8080] run a room server
+
+keys:
   ↵        light the fire, add a task, or select one
   ↵ ↵      confirm: finish a task, or put the fire out
   ↑ ↓      move between the fire and your tasks
@@ -40,15 +54,79 @@ usage: nightly [--demo] [--light | --dark]
   esc      cancel
   ctrl+c   leave (the fire keeps burning until you put it out)
 
-flags:
-`)
-		flag.PrintDefaults()
-	}
-	flag.Parse()
+in the task line:
+  /room           start a room and get a code to share
+  /join <code>    join a friend's room
+  /leave          leave the room
+  /name <name>    change how you appear to your room
 
-	if err := run(*demo, pickTheme(*light, *dark)); err != nil {
+flags:
+`
+
+type config struct {
+	demo         bool
+	th           theme.Theme
+	server, name string
+	join         string
+	leave        bool
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "serve" {
+		if err := serve(args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	fs := flag.NewFlagSet("nightly", flag.ExitOnError)
+	demo := fs.Bool("demo", false, "try it with a clock that runs 60x fast; nothing is saved")
+	light := fs.Bool("light", false, "use colors for a light terminal background")
+	dark := fs.Bool("dark", false, "use colors for a dark terminal background")
+	server := fs.String("server", "", "the room server to use (remembered)")
+	name := fs.String("name", "", "how you appear to your room (remembered)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	pos := parseAll(fs, args)
+
+	cfg := config{demo: *demo, server: *server, name: *name}
+	switch {
+	case len(pos) == 0:
+	case pos[0] == "join" && len(pos) == 2:
+		code, ok := room.NormalizeCode(pos[1])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "nightly: %q doesn't look like a room code\n", pos[1])
+			os.Exit(2)
+		}
+		cfg.join = code
+	case pos[0] == "leave" && len(pos) == 1:
+		cfg.leave = true
+	default:
+		fs.Usage()
+		os.Exit(2)
+	}
+	cfg.th = pickTheme(*light, *dark)
+
+	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "nightly:", err)
 		os.Exit(1)
+	}
+}
+
+// parseAll parses flags wherever they appear, so "nightly join abc123
+// --name maya" works, and returns the other arguments in order.
+func parseAll(fs *flag.FlagSet, args []string) []string {
+	var pos []string
+	for {
+		fs.Parse(args)
+		if fs.NArg() == 0 {
+			return pos
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
 	}
 }
 
@@ -72,14 +150,15 @@ func pickTheme(light, dark bool) theme.Theme {
 	return theme.For(lipgloss.HasDarkBackground())
 }
 
-func run(demo bool, th theme.Theme) error {
+func run(cfg config) error {
 	st := &study.State{}
 	var save func(*study.State) error
-	now := time.Now
+	// Wall time without the monotonic reading, which stops during sleep.
+	now := func() time.Time { return time.Now().Round(0) }
 
-	if demo {
+	if cfg.demo {
 		start := time.Now()
-		now = func() time.Time { return start.Add(time.Since(start) * demoSpeed) }
+		now = func() time.Time { return start.Add(time.Since(start) * demoSpeed).Round(0) }
 	} else {
 		dir, err := study.DefaultDir()
 		if err != nil {
@@ -96,20 +175,98 @@ func run(demo bool, th theme.Theme) error {
 		st, save = loaded, store.Save
 	}
 
+	// Remember room settings given on the command line.
+	if cfg.server != "" {
+		st.Server = room.BaseURL(cfg.server)
+	}
+	if cfg.name != "" {
+		st.Name = room.CleanName(cfg.name)
+	}
+	if cfg.join != "" {
+		st.Room = cfg.join
+	}
+	if cfg.leave {
+		st.Room = ""
+	}
+	if save != nil && (cfg.server != "" || cfg.name != "" || cfg.join != "" || cfg.leave) {
+		if err := save(st); err != nil {
+			return err
+		}
+	}
+
 	m := ui.New(ui.Options{
-		State: st,
-		Save:  save,
-		Now:   now,
-		Theme: th,
-		Seed:  rand.Uint32(),
+		State:  st,
+		Save:   save,
+		Now:    now,
+		Theme:  cfg.th,
+		Seed:   rand.Uint32(),
+		Server: firstOf(os.Getenv("NIGHTLY_SERVER"), st.Server, defaultServer),
+		Demo:   cfg.demo,
 	})
-	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
+	final, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	if fm, ok := final.(ui.Model); ok {
+		fm.Close()
+	}
+	// Save once more, so a save that failed during the session (a full
+	// disk, say) isn't silently lost.
+	if save != nil {
+		if serr := save(st); serr != nil {
+			return fmt.Errorf("couldn't save your fire: %w", serr)
+		}
+	}
+	if err != nil {
 		return err
 	}
 
-	if st.Lit() && !demo {
-		warm := lipgloss.NewStyle().Foreground(th.Timer)
+	if st.Lit() && !cfg.demo {
+		warm := lipgloss.NewStyle().Foreground(cfg.th.Timer)
 		fmt.Printf("the fire is still burning · %s\n", warm.Render(study.Format(st.Elapsed(now()))))
+	}
+	return nil
+}
+
+func firstOf(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return room.BaseURL(v)
+		}
+	}
+	return ""
+}
+
+// serve runs a room server until interrupted. It listens on --addr, or on
+// $PORT the way most hosting services expect, or on :8080.
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	addr := fs.String("addr", "", "address to listen on (default :$PORT, or :8080)")
+	fs.Parse(args)
+	if *addr == "" {
+		*addr = ":8080"
+		if p := os.Getenv("PORT"); p != "" {
+			*addr = ":" + p
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	rooms := room.NewServer()
+	go rooms.Run(ctx)
+	hs := &http.Server{
+		Addr:              *addr,
+		Handler:           rooms.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		// Streams end when the server shuts down.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hs.Shutdown(shut)
+	}()
+	log.Printf("nightly rooms listening on %s", *addr)
+	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
 	return nil
 }

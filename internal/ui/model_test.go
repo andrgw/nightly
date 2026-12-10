@@ -51,6 +51,9 @@ func (h *harness) keys(ks ...tea.KeyType) {
 
 func (h *harness) typ(s string) { h.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
 
+// pause is a person taking a breath between key presses.
+func (h *harness) pause() { h.m.lastKeyAt = time.Time{} }
+
 func (h *harness) screen() string { return ansi.Strip(h.m.View()) }
 
 func TestAddTasksThenLight(t *testing.T) {
@@ -108,6 +111,7 @@ func TestFinishingATaskTakesTwoEnters(t *testing.T) {
 	}
 
 	// Unchecking asks too.
+	h.pause()
 	h.keys(tea.KeyEnter, tea.KeyEnter)
 	if st.Tasks[0].Done {
 		t.Fatal("two enters on a done task should undo it")
@@ -134,6 +138,55 @@ func TestOtherKeysCancelTheQuestion(t *testing.T) {
 	h.m.advance(time.Now())
 	if h.m.confirm != confirmNone {
 		t.Fatal("the question should time out")
+	}
+}
+
+func TestEnterDoesNotConfirmARemoval(t *testing.T) {
+	st := &study.State{}
+	st.AddTask("keep me")
+	h := newHarness(st)
+	h.keys(tea.KeyUp, tea.KeyBackspace, tea.KeyEnter)
+	if len(st.Tasks) != 1 {
+		t.Fatal("enter should cancel a pending removal, not confirm it")
+	}
+}
+
+func TestHeldKeysDontChainConfirmations(t *testing.T) {
+	st := &study.State{LitAt: t0}
+	for _, s := range []string{"a", "b", "c", "d", "e"} {
+		st.AddTask(s)
+	}
+	h := newHarness(st)
+	h.keys(tea.KeyUp, tea.KeyUp, tea.KeyUp, tea.KeyUp, tea.KeyUp)
+	for i := 0; i < 10; i++ { // backspace held down
+		h.keys(tea.KeyBackspace)
+	}
+	if len(st.Tasks) != 4 {
+		t.Fatalf("holding backspace removed %d tasks, want 1", 5-len(st.Tasks))
+	}
+	// A deliberate press after a pause works again.
+	h.pause()
+	h.keys(tea.KeyBackspace)
+	h.keys(tea.KeyBackspace)
+	if len(st.Tasks) != 3 {
+		t.Fatalf("after a pause, two presses should remove one more: %d left", len(st.Tasks))
+	}
+
+	// A third quick enter after putting the fire out must not relight it.
+	h.pause()
+	h.keys(tea.KeyUp, tea.KeyUp, tea.KeyUp, tea.KeyUp, tea.KeyUp)
+	h.keys(tea.KeyEnter, tea.KeyEnter, tea.KeyEnter)
+	if st.Lit() || len(st.History) != 1 {
+		t.Fatalf("lit=%v history=%d: triple enter should only put the fire out", st.Lit(), len(st.History))
+	}
+}
+
+func TestIgnitionSparksStartFresh(t *testing.T) {
+	h := newHarness(nil)
+	h.m.started = time.Now().Add(-10 * time.Second) // ten seconds in, m.t still 0
+	h.keys(tea.KeyEnter)
+	if len(h.m.bursts) != 1 || h.m.bursts[0] < 9.9 {
+		t.Fatalf("burst stamped at %v, want about 10s", h.m.bursts)
 	}
 }
 
@@ -254,6 +307,21 @@ func TestFireGrowsAndSparksOnLevelUp(t *testing.T) {
 	}
 }
 
+func TestShortTerminalsKeepTheClock(t *testing.T) {
+	st := &study.State{LitAt: t0}
+	st.AddTask("a")
+	st.AddTask("b")
+	st.AddTask("c")
+	h := newHarness(st)
+	h.now = t0.Add(5 * time.Minute)
+	for height := 4; height <= 9; height++ {
+		h.send(tea.WindowSizeMsg{Width: 60, Height: height})
+		if !strings.Contains(h.screen(), "5m 00s") {
+			t.Errorf("height %d: the clock is missing:\n%s", height, h.screen())
+		}
+	}
+}
+
 // The card must always fit the terminal, however small, and sit against
 // the bottom-right corner.
 func TestViewFitsAnySize(t *testing.T) {
@@ -261,9 +329,10 @@ func TestViewFitsAnySize(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		st.AddTask(strings.Repeat("long task name ", 4))
 	}
+	st.AddTask(strings.Repeat("\u2714\ufe0f", 30)) // emoji with a variation selector draw two columns wide
 	h := newHarness(st)
 	h.m = settle(h.m, 30)
-	for _, sz := range [][2]int{{80, 30}, {120, 50}, {44, 16}, {30, 10}, {20, 6}, {10, 3}, {1, 1}, {200, 4}} {
+	for _, sz := range [][2]int{{80, 30}, {120, 50}, {44, 16}, {30, 10}, {23, 12}, {27, 20}, {31, 9}, {20, 6}, {10, 3}, {1, 1}, {200, 4}, {60, 5}} {
 		h.send(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
 		view := h.m.View()
 		lines := strings.Split(view, "\n")

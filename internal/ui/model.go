@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/andrgw/nightly/internal/room"
 	"github.com/andrgw/nightly/internal/study"
 	"github.com/andrgw/nightly/internal/theme"
 )
@@ -23,6 +24,13 @@ type Options struct {
 	Theme theme.Theme
 	// Seed gives the fire its own flicker.
 	Seed uint32
+
+	// Server relays rooms; empty means rooms can't be used. Dial connects
+	// to one and defaults to room.Join. Demo turns rooms off, since a
+	// sped-up clock would mislead everyone else.
+	Server string
+	Dial   Dialer
+	Demo   bool
 }
 
 type confirmKind int
@@ -40,12 +48,16 @@ const (
 	// tasks follow at 0..n-1, and the new-task line sits at n.
 	fireRow = -1
 
-	frameInterval  = 100 * time.Millisecond
+	frameInterval  = 80 * time.Millisecond
 	idleInterval   = time.Second
 	confirmTimeout = 4 * time.Second
-	burstLife      = 2.0 // seconds a spark shower lasts
-	smokeLife      = 25.0
-	glowLife       = 45.0
+	// repeatGap is the pause that tells a fresh key press from a held key
+	// repeating or a nervous extra tap. Presses of the key that just
+	// confirmed something are ignored until there's been one.
+	repeatGap = 300 * time.Millisecond
+	burstLife = 3.0 // seconds a burst lasts: the spark shower, then the flare settling
+	smokeLife = 25.0
+	glowLife  = 45.0
 )
 
 // Model is the Bubble Tea model.
@@ -65,6 +77,11 @@ type Model struct {
 	confirmAt  time.Time
 	err        error // the last save error, if any
 
+	lastKey   tea.KeyType
+	lastKeyAt time.Time
+	holding   bool        // swallowing a held or doubled key after a confirm
+	hold      tea.KeyType // which key
+
 	// Animation runs on real time, apart from the study clock.
 	started  time.Time
 	lastTick time.Time
@@ -74,6 +91,18 @@ type Model struct {
 	level    int     // growth level last frame, to notice when it grows
 	bursts   []float64
 	outAt    float64 // when the fire was last put out, in animation time
+
+	// Studying together.
+	server     string
+	dial       Dialer
+	demo       bool
+	conn       RoomConn
+	snap       *room.Snapshot
+	snapAt     time.Time
+	roomStatus room.Status
+	roomErr    error
+	notice     string
+	noticeAt   time.Time
 }
 
 type tickMsg struct {
@@ -84,10 +113,13 @@ type tickMsg struct {
 // New builds a model.
 func New(o Options) Model {
 	if o.Now == nil {
-		o.Now = time.Now
+		o.Now = wallClock
 	}
 	if o.State == nil {
 		o.State = &study.State{}
+	}
+	if o.Dial == nil {
+		o.Dial = dialRoom
 	}
 	start := time.Now()
 	m := Model{
@@ -99,16 +131,32 @@ func New(o Options) Model {
 		started:  start,
 		lastTick: start,
 		outAt:    math.Inf(-1),
+		server:   o.Server,
+		dial:     o.Dial,
+		demo:     o.Demo,
 	}
 	m.cursor = m.inputRow()
 	if m.st.Lit() {
 		m.level = study.Level(m.st.Today(m.now()))
 	}
+	if m.st.ID == "" {
+		m.st.ID = room.NewID()
+	}
+	// Rejoin the room you were in last time.
+	if code := m.st.Room; code != "" && m.server != "" && !m.demo {
+		m.connect(code)
+	}
 	return m
 }
 
-// Init starts the animation clock.
-func (m Model) Init() tea.Cmd { return m.tick() }
+// Init starts the animation clock, and listens to the room if there is
+// one.
+func (m Model) Init() tea.Cmd {
+	if m.conn != nil {
+		return tea.Batch(m.tick(), listen(m.conn))
+	}
+	return m.tick()
+}
 
 // Update handles a message.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -123,6 +171,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.tick()
 	case tea.KeyMsg:
 		return m.key(msg)
+	case roomMsg:
+		cmd := m.onRoom(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -144,8 +195,18 @@ func (m Model) tick() tea.Cmd {
 // out a slow idle tick. The old loop dies when its tick arrives stale.
 func (m *Model) kick() tea.Cmd {
 	m.tickID++
+	m.lastTick = time.Now() // so the next frame doesn't jump ahead
 	return m.tick()
 }
+
+// clock is the animation time right now. m.t only moves on ticks, which
+// come a second apart while the fire is cold.
+func (m Model) clock() float64 { return time.Since(m.started).Seconds() }
+
+// wallClock is the study clock: wall time without Go's monotonic reading,
+// which stops while a laptop sleeps. A fire keeps burning through sleep,
+// and its clock must read the same before and after a restart.
+func wallClock() time.Time { return time.Now().Round(0) }
 
 func (m Model) animating() bool {
 	return m.st.Lit() || m.size > 0 || len(m.bursts) > 0 || m.smoke() > 0 || m.glow() > 0
@@ -163,7 +224,10 @@ func (m *Model) advance(at time.Time) {
 		if m.level > 0 && lvl > m.level {
 			m.burst() // the fire just grew
 		}
-		m.level = lvl
+		if lvl != m.level {
+			m.level = lvl
+			m.share()
+		}
 		target = study.Size(lvl)
 	} else {
 		m.level = 0
@@ -188,9 +252,12 @@ func (m *Model) advance(at time.Time) {
 	if m.confirm != confirmNone && at.Sub(m.confirmAt) > confirmTimeout {
 		m.confirm = confirmNone
 	}
+	if m.notice != "" && at.Sub(m.noticeAt) > noticeLife {
+		m.notice = ""
+	}
 }
 
-func (m *Model) burst() { m.bursts = append(m.bursts, m.t) }
+func (m *Model) burst() { m.bursts = append(m.bursts, m.clock()) }
 
 // smoke is how much smoke rises from a fire that was just put out.
 func (m Model) smoke() float64 {
@@ -209,6 +276,18 @@ func (m Model) glow() float64 {
 }
 
 func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// After a confirmed action, a held key or a third quick tap must not
+	// start the next one (removing the next task, relighting the fire).
+	now := time.Now()
+	repeat := msg.Type == m.lastKey && now.Sub(m.lastKeyAt) < repeatGap
+	m.lastKey, m.lastKeyAt = msg.Type, now
+	if m.holding {
+		if msg.Type == m.hold && repeat {
+			return m, nil
+		}
+		m.holding = false
+	}
+
 	// Any key answers or cancels a pending question.
 	prev, prevRow := m.confirm, m.confirmRow
 	m.confirm = confirmNone
@@ -235,8 +314,11 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.move(1)
 	case tea.KeyEnter:
 		switch {
+		case prev == confirmRemove:
+			// Enter doesn't confirm a removal; it only cancels it.
 		case prev != confirmNone && prevRow == m.cursor:
 			m.resolve(prev)
+			m.holding, m.hold = true, msg.Type
 		case m.cursor == fireRow:
 			if m.st.Lit() {
 				m.ask(confirmPutOut)
@@ -249,6 +331,12 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.ask(confirmDone)
 			}
+		case len(m.input) > 0 && m.input[0] == '/':
+			line := string(m.input)
+			m.input = nil
+			cmd := m.command(line)
+			kick := m.kick() // not inline: m must be read after kick changes it
+			return m, tea.Batch(kick, cmd)
 		case len(m.input) > 0:
 			if m.st.AddTask(string(m.input)) {
 				m.input = nil
@@ -270,6 +358,7 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case m.cursor >= 0 && confirming(confirmRemove):
 			m.resolve(confirmRemove)
+			m.holding, m.hold = true, msg.Type
 		case m.cursor >= 0:
 			m.ask(confirmRemove)
 		}
@@ -308,7 +397,7 @@ func (m *Model) resolve(k confirmKind) {
 		m.cursor = min(m.cursor, m.inputRow())
 	case confirmPutOut:
 		m.st.PutOut(m.now())
-		m.outAt = m.t
+		m.outAt = m.clock()
 		m.cursor = m.inputRow()
 	}
 	m.persist()
@@ -323,10 +412,12 @@ func (m *Model) light() {
 	m.persist()
 }
 
+// persist saves the state and tells the room about the change.
 func (m *Model) persist() {
 	if m.save != nil {
 		m.err = m.save(m.st)
 	}
+	m.share()
 }
 
 // typeRunes adds typed or pasted text to the new-task line, moving there

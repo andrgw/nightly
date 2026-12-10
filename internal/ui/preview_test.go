@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
+	"github.com/andrgw/nightly/internal/room"
 	"github.com/andrgw/nightly/internal/study"
 	"github.com/andrgw/nightly/internal/theme"
 )
@@ -81,6 +82,8 @@ func TestWritePreview(t *testing.T) {
 			m = press(m, tea.KeyUp, tea.KeyUp, tea.KeyEnter, tea.KeyEnter)
 			return settle(m, 30)
 		}},
+		{"in a room", 110, 30, roomScene(clock)},
+		{"in a room, narrow", 64, 34, roomScene(clock)},
 		{"small pane", 44, 16, func(th theme.Theme) Model {
 			st := &study.State{LitAt: base}
 			for _, s := range []string{"one", "two", "three", "four", "five", "six"} {
@@ -108,6 +111,29 @@ func TestWritePreview(t *testing.T) {
 	}
 	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func roomScene(clock func(time.Duration) func() time.Time) func(theme.Theme) Model {
+	return func(th theme.Theme) Model {
+		base := clock(0)()
+		st := &study.State{LitAt: base, Room: "k7q2xm", ID: "aaaaaaaaaaaaaaaa"}
+		st.AddTask("essay outline")
+		st.AddTask("lab report")
+		st.SetDone(0, true, base)
+		m := New(Options{State: st, Theme: th, Now: clock(80 * time.Minute), Seed: 8, Server: "http://rooms.test",
+			Dial: func(_, code string, _ room.Presence) RoomConn {
+				return &fakeConn{code: code, updates: make(chan room.Update, 1), left: make(chan struct{})}
+			}})
+		m = settle(m, 40)
+		snap := &room.Snapshot{Code: "k7q2xm", Members: []room.Presence{
+			{ID: st.ID, Name: "andy", Lit: true},
+			{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, ElapsedMS: (2*time.Hour + 4*time.Minute).Milliseconds(), Level: 5, Done: 2, Total: 5},
+			{ID: "cccccccccccccccc", Name: "leo", Lit: true, ElapsedMS: (23 * time.Minute).Milliseconds(), Level: 2, Total: 3},
+			{ID: "dddddddddddddddd", Name: "sam", TodayMS: (3 * time.Hour).Milliseconds()},
+		}}
+		nm, _ := m.Update(roomMsg{conn: m.conn, u: room.Update{Status: room.Live, Snapshot: snap, At: time.Now()}, ok: true})
+		return nm.(Model)
 	}
 }
 

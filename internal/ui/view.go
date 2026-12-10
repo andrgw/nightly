@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/andrgw/nightly/internal/fire"
 	"github.com/andrgw/nightly/internal/study"
@@ -14,17 +14,18 @@ import (
 )
 
 const (
-	cardWidth    = 36 // the column everything sits in
-	minCardWidth = 22
-	marginRight  = 2
-	marginBottom = 1
-	minFlameRows = 3
-	placeholder  = "enter task here..."
+	cardWidth      = fire.Width + 2 // the column everything sits in
+	minCardWidth   = 22
+	marginRight    = 1
+	marginBottom   = 1
+	minTaskRows    = 4 // task lines kept on screen before the picture gives up rows
+	minPictureRows = 4
+	placeholder    = "enter task here..."
 )
 
 type styles struct {
-	flame                  [fire.MaxHeat + 1]lipgloss.Style
-	log, logShade, smoke   lipgloss.Style
+	th                     theme.Theme
+	cells                  map[lipgloss.Color]lipgloss.Style // picture colors, made as needed
 	timer, accent, prompt  lipgloss.Style
 	text, dim, done, faint lipgloss.Style
 	cursor                 lipgloss.Style
@@ -33,23 +34,19 @@ type styles struct {
 func newStyles(t theme.Theme) styles {
 	fg := func(c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c) }
 	s := styles{
-		log:      fg(t.Log),
-		logShade: fg(t.LogShade),
-		smoke:    fg(t.Smoke),
-		timer:    fg(t.Timer).Bold(true),
-		accent:   fg(t.Accent),
-		prompt:   fg(t.Timer),
-		text:     lipgloss.NewStyle(),
-		dim:      fg(t.Dim),
-		done:     fg(t.Dim).Strikethrough(true),
-		faint:    fg(t.Faint),
-		cursor:   lipgloss.NewStyle().Reverse(true),
+		th:     t,
+		cells:  map[lipgloss.Color]lipgloss.Style{},
+		timer:  fg(t.Timer).Bold(true),
+		accent: fg(t.Accent),
+		prompt: fg(t.Timer),
+		text:   lipgloss.NewStyle(),
+		dim:    fg(t.Dim),
+		done:   fg(t.Dim).Strikethrough(true),
+		faint:  fg(t.Faint),
+		cursor: lipgloss.NewStyle().Reverse(true),
 	}
 	if t.Text != "" {
 		s.text = fg(t.Text)
-	}
-	for h := 1; h <= fire.MaxHeat; h++ {
-		s.flame[h] = fg(t.Flame[h])
 	}
 	return s
 }
@@ -70,32 +67,92 @@ func (m Model) View() string {
 		return m.place(fitWidth(m.statusLine(), aw), aw, room)
 	}
 
-	// Below the fire: the clock, then the tasks, then a hint. Tasks give up
-	// rows before the flames shrink past minFlameRows.
+	// Below the fire: the clock, then the tasks, then a hint. Tasks get as
+	// many rows as they need while the picture keeps fire.MinRows; past
+	// that they keep a few rows and scroll, and the picture shrinks.
 	head := []string{center(m.statusLine(), cw)}
 	if sub := m.subLine(); sub != "" {
 		head = append(head, center(sub, cw))
 	}
+	// The room sits beside the fire when there's width for it, else
+	// under the clock.
+	panel := m.roomLines()
+	beside := panel != nil && m.width-marginRight >= cw+panelGap+panelWidth
+	if panel != nil && !beside {
+		head = append(head, "")
+		for _, l := range panel {
+			head = append(head, fitWidth(l, cw))
+		}
+	}
 	head = append(head, "")
 	foot := []string{"", m.hintLine()}
-	fireBlock := 1 + fire.BaseRows + minFlameRows // blank line, logs, flames
-	taskRoom := max(1, room-len(head)-len(foot)-fireBlock)
+	avail := room - len(head) - len(foot) - 1 // the picture's blank line
+	want := len(m.st.Tasks) + 1
+	taskRoom := max(1, min(want, max(min(want, minTaskRows), avail-fire.MinRows)))
+	taskRoom = max(1, min(taskRoom, room-len(head)-len(foot)))
 	tasks := m.taskLines(cw, taskRoom)
 
 	below := append(append(head, tasks...), foot...)
-	flameRows := min(fire.MaxFlameRows, room-len(below)-1-fire.BaseRows)
+	pictureRows := min(fire.MaxRows, room-len(below)-1)
+	if pictureRows < minPictureRows {
+		pictureRows = 0
+	}
 
 	var lines []string
-	if flameRows >= 1 {
-		lines = append(m.fireLines(cw, flameRows), "")
+	if pictureRows >= 1 {
+		lines = append(m.fireLines(cw, pictureRows), "")
 	} else if len(below) > room {
-		below = below[len(below)-room:]
+		below = squeeze(head, tasks, foot, room)
 	}
 	lines = append(lines, below...)
 	for i, l := range lines {
-		lines[i] = padRight(l, cw)
+		lines[i] = padRight(fitWidth(l, cw), cw)
+	}
+	if beside && pictureRows > 0 {
+		lines = besidePicture(lines, panel, pictureRows)
+		return m.place(strings.Join(lines, "\n"), panelWidth+panelGap+cw, room)
 	}
 	return m.place(strings.Join(lines, "\n"), cw, room)
+}
+
+// squeeze fits the clock, tasks and hint into a very short terminal: the
+// blank spacer lines go first, then the hint, then tasks from the top, so
+// the clock and the new-task line stay.
+func squeeze(head, tasks, foot []string, room int) []string {
+	solid := func(ls []string) []string {
+		var out []string
+		for _, l := range ls {
+			if l != "" {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	head, foot = solid(head), solid(foot)
+	if len(head)+len(tasks)+len(foot) > room {
+		foot = nil
+	}
+	if over := len(head) + len(tasks) - room; over > 0 {
+		tasks = tasks[min(over, len(tasks)-1):]
+	}
+	out := append(append(head, tasks...), foot...)
+	return out[:min(len(out), room)]
+}
+
+// besidePicture puts the room list in a column left of the card, its last
+// line level with the bottom of the picture.
+func besidePicture(lines, panel []string, pictureRows int) []string {
+	panel = panel[:min(len(panel), pictureRows)]
+	start := pictureRows - len(panel)
+	blank := strings.Repeat(" ", panelWidth+panelGap)
+	for i, l := range lines {
+		col := blank
+		if i >= start && i < start+len(panel) {
+			col = padRight(fitWidth(panel[i-start], panelWidth), panelWidth+panelGap)
+		}
+		lines[i] = col + l
+	}
+	return lines
 }
 
 // place anchors a block of the given width in the bottom-right corner,
@@ -104,7 +161,7 @@ func (m Model) place(block string, w, h int) string {
 	return lipgloss.Place(max(w, m.width-marginRight), max(h, 1), lipgloss.Right, lipgloss.Bottom, block)
 }
 
-func (m Model) fireLines(cw, flameRows int) []string {
+func (m Model) fireLines(cw, rows int) []string {
 	grid := fire.Render(fire.Frame{
 		Size:   m.size,
 		T:      m.t,
@@ -112,7 +169,7 @@ func (m Model) fireLines(cw, flameRows int) []string {
 		Bursts: m.bursts,
 		Smoke:  m.smoke(),
 		Glow:   m.glow(),
-	}, flameRows)
+	}, rows)
 
 	// Center the picture in the card, cropping the sides if it's narrow.
 	crop := max(0, fire.Width-cw)
@@ -152,17 +209,16 @@ func (m Model) fireLines(cw, flameRows int) []string {
 }
 
 func (m Model) cellStyle(c fire.Cell) (lipgloss.Style, bool) {
-	switch c.Kind {
-	case fire.Flame, fire.Spark, fire.Ember:
-		return m.sty.flame[max(1, min(int(c.Heat), fire.MaxHeat))], true
-	case fire.Log:
-		return m.sty.log, true
-	case fire.LogShade:
-		return m.sty.logShade, true
-	case fire.Smoke:
-		return m.sty.smoke, true
+	col := m.sty.th.CellColor(c)
+	if col == "" {
+		return lipgloss.Style{}, false
 	}
-	return lipgloss.Style{}, false
+	st, ok := m.sty.cells[col]
+	if !ok {
+		st = lipgloss.NewStyle().Foreground(col)
+		m.sty.cells[col] = st
+	}
+	return st, true
 }
 
 // statusLine is the clock while the fire burns, or an invitation to light
@@ -242,8 +298,8 @@ func (m Model) taskLine(i, cw int) string {
 			suffix = "  remove? ⌫"
 		}
 	}
-	room := cw - runewidth.StringWidth(box) - runewidth.StringWidth(suffix)
-	return boxStyle.Render(box) + text.Render(runewidth.Truncate(t.Text, room, "…")) + m.sty.accent.Render(suffix)
+	room := cw - ansi.StringWidth(box) - ansi.StringWidth(suffix)
+	return boxStyle.Render(box) + text.Render(ansi.Truncate(t.Text, room, "…")) + m.sty.accent.Render(suffix)
 }
 
 func (m Model) inputLine(cw int) string {
@@ -260,8 +316,8 @@ func (m Model) inputLine(cw int) string {
 	}
 	text := string(m.input)
 	room := cw - 6 - 1 // the box, and the cursor after the text
-	if runewidth.StringWidth(text) > room {
-		text = "…" + tail(text, room-1)
+	if w := ansi.StringWidth(text); w > room {
+		text = ansi.TruncateLeft(text, w-(room-1), "…")
 	}
 	if !focused {
 		return box + m.sty.text.Render(text)
@@ -271,8 +327,11 @@ func (m Model) inputLine(cw int) string {
 
 // hintLine shows the keys that do something right now.
 func (m Model) hintLine() string {
+	if m.notice != "" {
+		return m.sty.accent.Render(ansi.Truncate(m.notice, cardWidth, "…"))
+	}
 	if m.err != nil {
-		return m.sty.accent.Render(runewidth.Truncate("can't save: "+m.err.Error(), cardWidth, "…"))
+		return m.sty.accent.Render(ansi.Truncate("can't save: "+m.err.Error(), cardWidth, "…"))
 	}
 	var h string
 	onTask := m.cursor >= 0 && m.cursor < m.inputRow()
@@ -321,20 +380,4 @@ func padRight(s string, w int) string {
 		return s + strings.Repeat(" ", gap)
 	}
 	return s
-}
-
-// tail returns the last w columns of s.
-func tail(s string, w int) string {
-	rs := []rune(s)
-	width := 0
-	i := len(rs)
-	for i > 0 {
-		cw := runewidth.RuneWidth(rs[i-1])
-		if width+cw > w {
-			break
-		}
-		width += cw
-		i--
-	}
-	return string(rs[i:])
 }

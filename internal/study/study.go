@@ -41,6 +41,13 @@ type State struct {
 	Tasks []Task `json:"tasks,omitempty"`
 	// History holds every fire that has been put out, oldest first.
 	History []Session `json:"history,omitempty"`
+
+	// For studying with others: who you are to your room, the room you're
+	// in, and the server that relays it.
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Room   string `json:"room,omitempty"`
+	Server string `json:"server,omitempty"`
 }
 
 // Lit reports whether the fire is burning.
@@ -49,7 +56,7 @@ func (s *State) Lit() bool { return !s.LitAt.IsZero() }
 // Light starts a fire. It does nothing if one is already burning.
 func (s *State) Light(now time.Time) {
 	if !s.Lit() {
-		s.LitAt = now
+		s.LitAt = now.Round(0) // wall time only; see Elapsed
 	}
 }
 
@@ -59,6 +66,7 @@ func (s *State) PutOut(now time.Time) Session {
 	if !s.Lit() {
 		return Session{}
 	}
+	now = now.Round(0)
 	if now.Before(s.LitAt) {
 		now = s.LitAt
 	}
@@ -69,8 +77,11 @@ func (s *State) PutOut(now time.Time) Session {
 	return sess
 }
 
-// Elapsed is how long the current fire has been burning.
+// Elapsed is how long the current fire has been burning, by the wall clock:
+// it counts time the computer spent asleep, and reads the same after a
+// restart as before one.
 func (s *State) Elapsed(now time.Time) time.Duration {
+	now = now.Round(0)
 	if !s.Lit() || now.Before(s.LitAt) {
 		return 0
 	}
@@ -96,7 +107,7 @@ func (s *State) SetDone(i int, done bool, now time.Time) {
 	s.Tasks[i].Done = done
 	s.Tasks[i].DoneAt = time.Time{}
 	if done {
-		s.Tasks[i].DoneAt = now
+		s.Tasks[i].DoneAt = now.Round(0)
 	}
 }
 
@@ -108,22 +119,24 @@ func (s *State) RemoveTask(i int) {
 	s.Tasks = append(s.Tasks[:i], s.Tasks[i+1:]...)
 }
 
-// day is the study day the totals are counted over: the day of the burning
-// fire, or of now when the fire is out.
-func (s *State) day(now time.Time) string {
+// day is the span of the study day the totals are counted over: the day of
+// the burning fire, or of now when the fire is out.
+func (s *State) day(now time.Time) (start, end time.Time) {
+	t := now
 	if s.Lit() {
-		return StudyDay(s.LitAt)
+		t = s.LitAt
 	}
-	return StudyDay(now)
+	start = dayStart(t)
+	return start, dayStart(start.Add(28 * time.Hour))
 }
 
 // Today is the total time studied on the current study day, including the
 // fire that is burning now.
 func (s *State) Today(now time.Time) time.Duration {
-	day := s.day(now)
+	start, end := s.day(now)
 	var total time.Duration
 	for _, h := range s.History {
-		if StudyDay(h.Start) == day {
+		if !h.Start.Before(start) && h.Start.Before(end) {
 			total += h.Duration()
 		}
 	}
@@ -132,21 +145,27 @@ func (s *State) Today(now time.Time) time.Duration {
 
 // DoneToday counts the tasks finished on the current study day.
 func (s *State) DoneToday(now time.Time) int {
-	day := s.day(now)
+	start, end := s.day(now)
 	n := countDone(s.Tasks)
 	for _, h := range s.History {
-		if StudyDay(h.Start) == day {
+		if !h.Start.Before(start) && h.Start.Before(end) {
 			n += h.Done()
 		}
 	}
 	return n
 }
 
+// dayStart is 4am local time on the study day t belongs to.
+func dayStart(t time.Time) time.Time {
+	y, m, d := t.Add(-4 * time.Hour).Date()
+	return time.Date(y, m, d, 4, 0, 0, 0, t.Location())
+}
+
 // StudyDay names the day a moment counts toward. Days roll over at 4am, so
 // a late night that runs past midnight still belongs to the evening it
 // started in.
 func StudyDay(t time.Time) string {
-	return t.Add(-4 * time.Hour).Format(time.DateOnly)
+	return dayStart(t).Format(time.DateOnly)
 }
 
 // growth lists how much study in a day it takes to reach each fire size.

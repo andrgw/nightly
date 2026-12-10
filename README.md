@@ -5,17 +5,20 @@ to study, jot what you're working on underneath, and watch it grow as the
 hours add up.
 
 ```
-                  ''
-                 ((),
-              '.(())`
-              , (()))
-             .( (())),
-         ' ` .(((())))
-             ((((()))))
-        ,--==\\,,.,//==--.
-        '--==//...,\\==--'
+                      .
 
-             2h 20m 38s
+          .       .        '  '      .
+                 .  .
+                '   ()
+               ,( `((()/(     .     '
+              .() `(()|))))    .
+         (__),`(())(((|)()))) ,__)  .
+  .--.    ~==(@)=-:**:**::-=(@)==~   .-.
+ (____)  .-^-.  ,--.    .---.  .-.  (___)
+ '      (_____)(____)~=(_____)(___)    `
+   .   '                       ,   .  .
+
+                2h 20m 38s
 
 - [x] read chapter 3
 - [ ] problem set 4
@@ -24,8 +27,9 @@ hours add up.
 ↑↓ select · ^c leave
 ```
 
-it sits in the bottom-right corner, in warm reds, oranges and ambers, and
-works on dark and light terminals.
+it sits in the bottom-right corner: a loose fire in a ring of rocks, embers
+drifting off to the sides, the near rocks warming in its light. it's drawn in
+reds, oranges and ambers and works on dark and light terminals.
 
 ## run
 
@@ -60,6 +64,7 @@ go run . --demo
 | `↵` `↵` on the clock | put the fire out |
 | `esc` | cancel, or clear what you typed |
 | `ctrl+c` | leave. the fire keeps burning until you come back and put it out |
+| `/room`, `/join <code>`, `/leave`, `/name <name>` | typed in the task line: study with friends |
 
 putting the fire out clears its tasks, so every fire starts fresh. tasks you
 add while the fire is out carry into the next one.
@@ -79,15 +84,44 @@ like macOS terminal.app, get the closest 256-color match.
 
 ## where things live
 
-your fire, tasks and past sessions are saved to
+your fire, tasks, past sessions and room settings are saved to
 `~/.local/state/nightly/state.json` (or `$XDG_STATE_HOME/nightly`, or
-`$NIGHTLY_HOME`). only one nightly runs at a time, so two terminals can't
-overwrite each other.
+`$NIGHTLY_HOME`). on macos and linux only one nightly runs at a time, so two
+terminals can't overwrite each other.
 
-## coming next
+## study together
 
-rooms: share a code, see friends' fires and how long they've studied, and
-keep your own tasks.
+type `/room` in the task line to start a room. you get a six-letter code to
+share; friends join with `/join <code>`, or start with `nightly join <code>`.
+
+everyone in the room shows up beside your fire with their own little fire,
+their clock and how many of their tasks are done. the tasks themselves stay
+private. `/name <name>` changes how you appear (it starts as your username),
+and `/leave` leaves. otherwise you're back in the room the next time you open
+nightly.
+
+### the room server
+
+rooms go through a small server that's built into nightly. run it anywhere
+your friends can reach:
+
+```bash
+nightly serve
+```
+
+it listens on `$PORT` if that's set, else `:8080`, so it runs as-is on most
+hosts. rooms live in memory and disappear when everyone leaves; nothing is
+stored. then point nightly at it once (it's remembered):
+
+```bash
+nightly --server rooms.example.com
+```
+
+or set `NIGHTLY_SERVER`. to hand out a build with your server already set:
+
+```bash
+go build -ldflags "-X main.defaultServer=https://rooms.example.com"
+```
 
 ## development
 
