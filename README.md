@@ -123,6 +123,21 @@ or set `NIGHTLY_SERVER`. to hand out a build with your server already set:
 go build -ldflags "-X main.defaultServer=https://rooms.example.com"
 ```
 
+#### on render, for free
+
+`render.yaml` sets the server up as a free render web service:
+
+1. push this repo to github.
+2. in the [render dashboard](https://dashboard.render.com), choose new →
+   blueprint and pick the repo. render reads `render.yaml` and creates a
+   service called `nightly-rooms`.
+3. once it's live, point nightly at its address, something like
+   `nightly --server nightly-rooms.onrender.com`.
+
+free services sleep after 15 minutes without traffic. nightly keeps it awake
+while anyone's in a room; the first person after a quiet spell waits about a
+minute while it wakes up.
+
 ## development
 
 ```bash
