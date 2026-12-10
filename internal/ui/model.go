@@ -48,7 +48,11 @@ const (
 	// tasks follow at 0..n-1, and the new-task line sits at n.
 	fireRow = -1
 
-	frameInterval  = 80 * time.Millisecond
+	frameInterval = 80 * time.Millisecond
+	// blurInterval is the frame rate while the terminal isn't focused:
+	// still a living fire in the corner of your eye, for a fraction of the
+	// work.
+	blurInterval   = 200 * time.Millisecond
 	idleInterval   = time.Second
 	confirmTimeout = 4 * time.Second
 	// repeatGap is the pause that tells a fresh key press from a held key
@@ -69,6 +73,7 @@ type Model struct {
 	seed uint32
 
 	width, height int
+	blurred       bool // the terminal said it lost focus
 
 	cursor     int
 	input      []rune
@@ -171,6 +176,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case tea.BlurMsg:
+		m.blurred = true
+	case tea.FocusMsg:
+		m.blurred = false
+		cmd := m.kick() // back to full speed now, not at the next slow tick
+		return m, cmd
 	case tickMsg:
 		if msg.id != m.tickID {
 			return m, nil // a newer tick loop has taken over
@@ -192,7 +203,10 @@ func (m Model) inputRow() int { return len(m.st.Tasks) }
 // the fire is cold and still.
 func (m Model) tick() tea.Cmd {
 	d := idleInterval
-	if m.animating() {
+	switch {
+	case m.animating() && m.blurred:
+		d = blurInterval
+	case m.animating():
 		d = frameInterval
 	}
 	id := m.tickID

@@ -118,7 +118,7 @@ func TestWritePreview(t *testing.T) {
 func roomScene(clock func(time.Duration) func() time.Time) func(theme.Theme) Model {
 	return func(th theme.Theme) Model {
 		base := clock(0)()
-		st := &study.State{LitAt: base, Room: "k7q2xm4p", Key: room.NewKey()}
+		st := &study.State{LitAt: base, Room: "k7q2xm4p", RoomServer: "http://rooms.test", Key: room.NewKey()}
 		st.AddTask("essay outline")
 		st.AddTask("lab report")
 		st.SetDone(0, true, base)
@@ -128,7 +128,7 @@ func roomScene(clock func(time.Duration) func() time.Time) func(theme.Theme) Mod
 			}})
 		m = settle(m, 40)
 		snap := &room.Snapshot{Code: "k7q2xm4p", Members: []room.Member{
-			{ID: room.PublicID(st.Key), Name: "andy", Lit: true},
+			{ID: room.PublicID(room.RoomKey(st.Key, "http://rooms.test", "k7q2xm4p")), Name: "andy", Lit: true},
 			{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, ElapsedMS: (2*time.Hour + 4*time.Minute).Milliseconds(), Level: 5, Done: 2, Total: 5},
 			{ID: "cccccccccccccccc", Name: "leo", Lit: true, ElapsedMS: (23 * time.Minute).Milliseconds(), Level: 2, Total: 3},
 			{ID: "dddddddddddddddd", Name: "sam"},
@@ -285,10 +285,11 @@ func TestWriteScreenshot(t *testing.T) {
 	const cols, rows = 82, 30
 	base := time.Date(2026, 12, 9, 21, 0, 0, 0, time.Local)
 	st := &study.State{
-		LitAt:   base,
-		Room:    "k7q2xm4p",
-		Key:     room.NewKey(),
-		History: []study.Session{{Start: base.Add(-2 * time.Hour), End: base.Add(-90 * time.Minute)}},
+		LitAt:      base,
+		Room:       "k7q2xm4p",
+		RoomServer: "http://rooms.test",
+		Key:        room.NewKey(),
+		History:    []study.Session{{Start: base.Add(-2 * time.Hour), End: base.Add(-90 * time.Minute)}},
 	}
 	st.AddTask("read chapter 3")
 	st.AddTask("problem set 4")
@@ -301,7 +302,7 @@ func TestWriteScreenshot(t *testing.T) {
 		}})
 	m = settle(m, 60)
 	snap := &room.Snapshot{Code: "k7q2xm4p", Members: []room.Member{
-		{ID: room.PublicID(st.Key), Name: "andrew", Lit: true},
+		{ID: room.PublicID(room.RoomKey(st.Key, "http://rooms.test", "k7q2xm4p")), Name: "andrew", Lit: true},
 		{ID: "bbbbbbbbbbbbbbbb", Name: "maya", Lit: true, ElapsedMS: (72 * time.Minute).Milliseconds(), Level: 4, Done: 2, Total: 5},
 		{ID: "cccccccccccccccc", Name: "leo", Lit: true, ElapsedMS: (38 * time.Minute).Milliseconds(), Level: 2, Done: 1, Total: 3},
 		{ID: "dddddddddddddddd", Name: "sam"},

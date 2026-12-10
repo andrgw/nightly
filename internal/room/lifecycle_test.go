@@ -194,6 +194,61 @@ func TestRoomsRecoverAfterTheServerRestarts(t *testing.T) {
 	next(t, c, func(s Snapshot) bool { return names(s) == "sam" })
 }
 
+func TestTaskChangesReachTheRoomQuickly(t *testing.T) {
+	ts := httptest.NewServer(NewServer(ServerOptions{}).Handler())
+	defer ts.Close()
+	anaKey := NewKey()
+	ana := Join(ts.URL, code, Presence{Key: anaKey, Name: "ana", Lit: true, Level: 1, Total: 3})
+	defer ana.Leave()
+	ben := Join(ts.URL, code, Presence{Key: NewKey(), Name: "ben"})
+	defer ben.Leave()
+	next(t, ben, func(s Snapshot) bool { return len(s.Members) == 2 })
+
+	// Ana ticks off two tasks in quick succession and adds one: ben sees
+	// the result well before the next heartbeat.
+	start := time.Now()
+	for _, done := range []int{1, 2} {
+		ana.Send(Presence{Key: anaKey, Name: "ana", Lit: true, Level: 1, Done: done, Total: 3})
+	}
+	ana.Send(Presence{Key: anaKey, Name: "ana", Lit: true, Level: 1, Done: 2, Total: 4})
+	next(t, ben, func(s Snapshot) bool {
+		for _, m := range s.Members {
+			if m.Name == "ana" && m.Done == 2 && m.Total == 4 {
+				return true
+			}
+		}
+		return false
+	})
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the change took %v to arrive", took)
+	}
+}
+
+func TestBurstsOfChangesAreBatched(t *testing.T) {
+	var posts atomic.Int32
+	srv := NewServer(ServerOptions{})
+	inner := srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/presence") {
+			posts.Add(1)
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	k := NewKey()
+	c := Join(ts.URL, code, Presence{Key: k, Name: "ana"})
+	defer c.Leave()
+	time.Sleep(300 * time.Millisecond) // the first presence goes out
+	before := posts.Load()
+	for i := 0; i < 20; i++ { // twenty quick changes
+		c.Send(Presence{Key: k, Name: "ana", Total: i + 1})
+	}
+	time.Sleep(time.Second)
+	if sent := posts.Load() - before; sent > 2 {
+		t.Fatalf("twenty quick changes made %d requests, want 1 or 2", sent)
+	}
+}
+
 func TestClocksStayInSync(t *testing.T) {
 	old := resyncEvery
 	resyncEvery = 150 * time.Millisecond

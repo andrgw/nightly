@@ -52,6 +52,10 @@ const (
 	// maxEvent caps one streamed update. A whole room is a few kilobytes;
 	// anything bigger is a broken or hostile server.
 	maxEvent = 64 << 10
+	// settle is how long a change waits for others to join it before
+	// it's sent, so adding a handful of tasks makes one request, not one
+	// each.
+	settle = 250 * time.Millisecond
 )
 
 // ErrFull means the room already has MaxMembers people in it.
@@ -220,6 +224,16 @@ func (c *Client) share() {
 		case <-c.ctx.Done():
 			return
 		case <-c.poke:
+			// Let a burst of changes settle into one update.
+			select {
+			case <-c.ctx.Done():
+				return
+			case <-time.After(settle):
+			}
+			select {
+			case <-c.poke:
+			default:
+			}
 		case <-t.C:
 		}
 	}

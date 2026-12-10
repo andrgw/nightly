@@ -352,6 +352,26 @@ func TestALotOfTasks(t *testing.T) {
 	}
 }
 
+func TestTheFireSlowsDownWhenUnfocused(t *testing.T) {
+	h := newHarness(&study.State{LitAt: t0})
+	interval := func() time.Duration {
+		start := time.Now()
+		h.m.tick()() // runs the timer
+		return time.Since(start)
+	}
+	if d := interval(); d > frameInterval+60*time.Millisecond {
+		t.Fatalf("focused frames should come every %v, took %v", frameInterval, d)
+	}
+	h.send(tea.BlurMsg{})
+	if d := interval(); d < blurInterval-30*time.Millisecond {
+		t.Fatalf("unfocused frames should slow to %v, took %v", blurInterval, d)
+	}
+	h.send(tea.FocusMsg{})
+	if d := interval(); d > frameInterval+60*time.Millisecond {
+		t.Fatalf("focus should bring full speed back, took %v", d)
+	}
+}
+
 func TestTaskWindow(t *testing.T) {
 	for _, tc := range []struct{ n, focus, slots, first, last int }{
 		{5, 2, 10, 0, 5},    // everything fits

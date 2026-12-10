@@ -26,6 +26,7 @@ const (
 type styles struct {
 	th                     theme.Theme
 	cells                  map[lipgloss.Color]lipgloss.Style // picture colors, made as needed
+	codes                  map[lipgloss.Color][2]string      // the escape codes before and after text in each color
 	timer, accent, prompt  lipgloss.Style
 	text, dim, done, faint lipgloss.Style
 	cursor                 lipgloss.Style
@@ -36,6 +37,7 @@ func newStyles(t theme.Theme) styles {
 	s := styles{
 		th:     t,
 		cells:  map[lipgloss.Color]lipgloss.Style{},
+		codes:  map[lipgloss.Color][2]string{},
 		timer:  fg(t.Timer).Bold(true),
 		accent: fg(t.Accent),
 		prompt: fg(t.Timer),
@@ -176,49 +178,46 @@ func (m Model) fireLines(cw, rows int) []string {
 	left := crop / 2
 	pad := strings.Repeat(" ", max(0, (cw-fire.Width)/2))
 
+	// This runs every frame, so it writes escape codes directly: a color
+	// change starts a new run, and spaces join whatever run is open, since
+	// they look the same in any color. That keeps the output, and the
+	// terminal's work drawing it, small.
 	lines := make([]string, len(grid))
+	var b strings.Builder
 	for i, row := range grid {
 		row = row[left : fire.Width-(crop-left)]
-		var b strings.Builder
+		b.Reset()
 		b.WriteString(pad)
-		// Group runs of one color into a single styled span.
-		for j := 0; j < len(row); {
-			st, ok := m.cellStyle(row[j])
-			k := j + 1
-			for k < len(row) {
-				st2, ok2 := m.cellStyle(row[k])
-				if ok2 != ok || (ok && st2.GetForeground() != st.GetForeground()) {
-					break
-				}
-				k++
+		var open lipgloss.Color
+		for _, c := range row {
+			col := m.sty.th.CellColor(c)
+			if c.Ch != ' ' && col != "" && col != open {
+				// Switching straight to the next color needs no reset in
+				// between: every run sets only the text color.
+				b.WriteString(m.code(col)[0])
+				open = col
 			}
-			var run strings.Builder
-			for _, c := range row[j:k] {
-				run.WriteRune(c.Ch)
-			}
-			if ok {
-				b.WriteString(st.Render(run.String()))
-			} else {
-				b.WriteString(run.String())
-			}
-			j = k
+			b.WriteRune(c.Ch)
+		}
+		if open != "" {
+			b.WriteString(m.code(open)[1])
 		}
 		lines[i] = b.String()
 	}
 	return lines
 }
 
-func (m Model) cellStyle(c fire.Cell) (lipgloss.Style, bool) {
-	col := m.sty.th.CellColor(c)
-	if col == "" {
-		return lipgloss.Style{}, false
+// code is the escape codes that start and end text in a color, worked out
+// once per color for the terminal's color support.
+func (m Model) code(col lipgloss.Color) [2]string {
+	if c, ok := m.sty.codes[col]; ok {
+		return c
 	}
-	st, ok := m.sty.cells[col]
-	if !ok {
-		st = lipgloss.NewStyle().Foreground(col)
-		m.sty.cells[col] = st
-	}
-	return st, true
+	s := lipgloss.NewStyle().Foreground(col).Render("x")
+	i := strings.IndexByte(s, 'x')
+	c := [2]string{s[:i], s[i+1:]}
+	m.sty.codes[col] = c
+	return c
 }
 
 // statusLine is the clock while the fire burns, or an invitation to light

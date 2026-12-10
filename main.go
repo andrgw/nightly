@@ -230,7 +230,7 @@ func run(cfg config) error {
 		Server: server,
 		Demo:   cfg.demo,
 	})
-	final, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	final, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithReportFocus()).Run()
 	if fm, ok := final.(ui.Model); ok {
 		fm.Close()
 	}
