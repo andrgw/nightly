@@ -30,7 +30,7 @@
 
 ## use
 
-run `nightly`.
+run `nightly`. the first time, it asks your name. then pick **start a room**, **join a room** or **study solo**.
 
 - type a task and press **enter** to add it.
 - press **enter** on the empty line to light the fire.
@@ -42,11 +42,19 @@ want to see the fire grow without waiting? run `nightly --demo`.
 
 ## study with friends
 
-1. type `/name` and your name, like `/name maya`, so friends know it's you.
-2. type `/room` and press **enter**. you'll get a code like `k7q2xm4p`.
-3. send the code to your friends. they type `/join k7q2xm4p`.
+start a room and send your friends the code it gives you, like `k7q2xm4p`. they pick **join a room** and type it in. you'll see each other's fires and timers; your tasks stay private.
 
-your friends see your fire and your timer. your tasks stay private.
+## commands
+
+type these in the task line any time:
+
+| command | what it does |
+| --- | --- |
+| `/room` | start a room to share |
+| `/join <code>` | join a friend's room |
+| `/leave` | leave the room |
+| `/name <name>` | change your name |
+| `/help` | show commands and keys |
 
 ## contributing
 

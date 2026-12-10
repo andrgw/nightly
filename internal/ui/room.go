@@ -52,7 +52,7 @@ const (
 	maxListed    = 8
 	nameWidth    = 9
 	clockWidth   = 10
-	commandHelp  = "try /room, /join <code>, /leave or /name <name>"
+	commandHelp  = "unknown command · try /help"
 )
 
 // say shows a short message in place of the hint for a few seconds.
@@ -88,6 +88,9 @@ func (m *Model) command(line string) tea.Cmd {
 		}
 		m.leave()
 		m.say("left the room")
+		return nil
+	case "/help", "/commands":
+		m.help = true
 		return nil
 	case "/name":
 		name := room.CleanName(arg)

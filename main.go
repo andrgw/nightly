@@ -54,6 +54,7 @@ in the task line:
   /join <code>    join a friend's room
   /leave          leave the room
   /name <name>    change how you appear to your room
+  /help           show commands and keys
 
 flags:
 `

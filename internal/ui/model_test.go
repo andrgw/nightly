@@ -34,6 +34,7 @@ func newHarness(st *study.State) *harness {
 		Now:   func() time.Time { return h.now },
 		Save:  func(*study.State) error { h.saves++; return nil },
 	})
+	h.m.step = stepNone // past the start-up questions; onboard_test.go covers them
 	h.send(tea.WindowSizeMsg{Width: 80, Height: 30})
 	return h
 }

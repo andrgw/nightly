@@ -12,6 +12,16 @@ import (
 
 // key handles a key press.
 func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.step != stepNone {
+		return m.stepKey(msg)
+	}
+	if m.help { // any key closes the help
+		m.help = false
+		if msg.Type == tea.KeyCtrlC {
+			return m, tea.Quit
+		}
+		return m, nil
+	}
 	// After a confirmed action, a held key or a third quick tap must not
 	// start the next one (removing the next task, relighting the fire).
 	now := time.Now()

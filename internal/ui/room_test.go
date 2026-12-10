@@ -63,6 +63,7 @@ func newRoomHarness(t *testing.T, st *study.State, server string) *roomHarness {
 			return c
 		},
 	})
+	rh.m.step = stepNone // past the start-up questions; onboard_test.go covers them
 	rh.send(tea.WindowSizeMsg{Width: 100, Height: 34})
 	return rh
 }
@@ -180,7 +181,7 @@ func TestNamesAndUnknownCommands(t *testing.T) {
 		t.Fatalf("name = %q, shared %q", rh.m.st.Name, rh.conns[0].last().Name)
 	}
 	rh.command("/dance")
-	if !strings.Contains(rh.screen(), "try /room") {
+	if !strings.Contains(rh.screen(), "try /help") {
 		t.Fatalf("expected command help:\n%s", rh.screen())
 	}
 }
@@ -293,6 +294,24 @@ func TestEachRoomGetsItsOwnKey(t *testing.T) {
 	second := rh.conns[1].last().Key
 	if first == st.Key || second == st.Key || first == second || !room.ValidKey(first) {
 		t.Fatal("rooms should get their own keys, never the master key")
+	}
+}
+
+func TestHelpListsCommandsAndKeys(t *testing.T) {
+	for _, cmd := range []string{"/help", "/commands"} {
+		rh := newRoomHarness(t, nil, "http://rooms.test")
+		rh.command(cmd)
+		screen := rh.screen()
+		for _, want := range []string{"/room", "/join <code>", "join a friend's room", "/leave", "/name <name>", "ctrl+c", "any key to close"} {
+			if !strings.Contains(screen, want) {
+				t.Errorf("%s: missing %q:\n%s", cmd, want, screen)
+			}
+		}
+		// Any key closes it, and does nothing else.
+		rh.keys(tea.KeyEnter)
+		if rh.m.help || rh.m.st.Lit() || strings.Contains(rh.screen(), "any key to close") {
+			t.Fatalf("%s: a key should only close the help", cmd)
+		}
 	}
 }
 

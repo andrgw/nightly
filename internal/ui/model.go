@@ -109,6 +109,13 @@ type Model struct {
 	notice     string
 	noticeAt   time.Time
 	lastJoin   time.Time // when a room was last started or joined
+
+	// help shows the list of commands and keys until the next key press.
+	help bool
+
+	// The questions asked before the fire.
+	step step
+	pick int // the highlighted choice on the study-with-friends question
 }
 
 type tickMsg struct {
@@ -159,6 +166,7 @@ func New(o Options) Model {
 	if code := m.st.Room; code != "" && m.server != "" && !m.demo {
 		m.connect(code)
 	}
+	m.step = m.firstStep()
 	return m
 }
 

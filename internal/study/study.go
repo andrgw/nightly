@@ -57,6 +57,9 @@ type State struct {
 	Room       string `json:"room,omitempty"`
 	RoomServer string `json:"room_server,omitempty"`
 	Server     string `json:"server,omitempty"`
+	// LastPick is what they chose last time nightly asked whether to study
+	// with friends: start, join or solo.
+	LastPick string `json:"last_pick,omitempty"`
 }
 
 // Lit reports whether the fire is burning.

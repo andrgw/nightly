@@ -69,6 +69,25 @@ func (m Model) View() string {
 		return m.place(fitWidth(m.statusLine(), aw), aw, room)
 	}
 
+	// The questions before the fire, or the help, take the place of the
+	// clock and tasks.
+	if m.step != stepNone || m.help {
+		below := m.stepLines(cw)
+		if m.help {
+			below = m.helpLines(cw)
+		}
+		lines := below
+		if rows := min(fire.MaxRows, room-len(below)-1); rows >= minPictureRows {
+			lines = append(append(m.fireLines(cw, rows), ""), below...)
+		} else if len(lines) > room {
+			lines = lines[:room]
+		}
+		for i, l := range lines {
+			lines[i] = padRight(fitWidth(l, cw), cw)
+		}
+		return m.place(strings.Join(lines, "\n"), cw, room)
+	}
+
 	// Below the fire: the clock, then the tasks, then a hint. Tasks get as
 	// many rows as they need while the picture keeps fire.MinRows; past
 	// that they keep a few rows and scroll, and the picture shrinks.
@@ -374,9 +393,9 @@ func (m Model) hintLine() string {
 	case len(m.input) > 0:
 		h = "↵ add · esc clear"
 	case m.st.Lit():
-		h = "↑↓ select · ^c leave"
+		h = "↑↓ select · /help · ^c leave"
 	default:
-		h = "type a task · ^c quit"
+		h = "type a task · /help · ^c quit"
 	}
 	return m.sty.faint.Render(h)
 }
