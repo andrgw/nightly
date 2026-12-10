@@ -5,6 +5,8 @@ package text
 import (
 	"strings"
 	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // maxMarks caps how many combining marks can stack on one character, so a
@@ -54,15 +56,30 @@ func Clean(s string, limit int) string {
 	return out
 }
 
-// isFiller reports whether r draws as blank space while counting as a
-// printable character, which would let a name look empty.
+// Fit cuts s to at most cells columns wide, as the terminal draws it, so
+// wide characters can't make a short string take up a lot of room.
+func Fit(s string, cells int) string {
+	if ansi.StringWidth(s) <= cells {
+		return s
+	}
+	return strings.TrimSpace(ansi.Truncate(s, cells, ""))
+}
+
+// isFiller reports whether r is dropped although it's printable: it draws
+// as blank space, which would let a name look empty, or it modifies the
+// character before it in ways terminals don't agree on how wide to draw,
+// which would let a name push the layout out of line.
 func isFiller(r rune) bool {
-	switch r {
-	case 0x115F, 0x1160, // Hangul choseong and jungseong fillers
-		0x3164, 0xFFA0, // Hangul filler, halfwidth Hangul filler
-		0x2800,         // braille pattern blank
-		0x17B4, 0x17B5, // Khmer inherent vowels
-		0x180E: // Mongolian vowel separator
+	switch {
+	case r == 0x115F, r == 0x1160, // Hangul choseong and jungseong fillers
+		r == 0x3164, r == 0xFFA0, // Hangul filler, halfwidth Hangul filler
+		r == 0x2800,              // braille pattern blank
+		r == 0x17B4, r == 0x17B5, // Khmer inherent vowels
+		r == 0x180E: // Mongolian vowel separator
+		return true
+	case r >= 0x1F3FB && r <= 0x1F3FF: // emoji skin tones
+		return true
+	case r >= 0xFE00 && r <= 0xFE0F: // variation selectors
 		return true
 	}
 	return false

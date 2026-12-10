@@ -159,9 +159,16 @@ func TestJoiningByCodeAndRejoiningLater(t *testing.T) {
 	}
 
 	// Next launch rejoins the saved room.
-	again := newRoomHarness(t, &study.State{Room: "k7q2xm4p", Key: room.NewKey()}, "http://rooms.test")
+	again := newRoomHarness(t, &study.State{Room: "k7q2xm4p", RoomServer: "http://rooms.test", Key: room.NewKey()}, "http://rooms.test")
 	if len(again.conns) != 1 || again.conns[0].code != "k7q2xm4p" {
 		t.Fatal("should rejoin the room from last time")
+	}
+
+	// A room saved on one server is never offered to another: telling a
+	// different server the code would let it into the room.
+	elsewhere := newRoomHarness(t, &study.State{Room: "k7q2xm4p", RoomServer: "http://rooms.test", Key: room.NewKey()}, "https://evil.example")
+	if len(elsewhere.conns) != 0 || elsewhere.m.st.Room != "" {
+		t.Fatal("a saved room must not be rejoined on a different server")
 	}
 }
 
@@ -276,6 +283,28 @@ func TestJunkSavedRoomsAreIgnored(t *testing.T) {
 	}
 }
 
+func TestEachRoomGetsItsOwnKey(t *testing.T) {
+	st := &study.State{Key: room.NewKey()}
+	rh := newRoomHarness(t, st, "http://rooms.test")
+	rh.command("/join k7q2xm4p")
+	first := rh.conns[0].last().Key
+	rh.m.lastJoin = time.Time{}
+	rh.command("/join abcdefgh")
+	second := rh.conns[1].last().Key
+	if first == st.Key || second == st.Key || first == second || !room.ValidKey(first) {
+		t.Fatal("rooms should get their own keys, never the master key")
+	}
+}
+
+func TestJoiningIsSpacedOut(t *testing.T) {
+	rh := newRoomHarness(t, nil, "http://rooms.test")
+	rh.command("/join k7q2xm4p")
+	rh.command("/join abcdefgh")
+	if len(rh.conns) != 1 || !strings.Contains(rh.screen(), "give it a second") {
+		t.Fatalf("a second join right away should wait:\n%s", rh.screen())
+	}
+}
+
 func TestDemoModeKeepsRoomsOff(t *testing.T) {
 	rh := &roomHarness{harness: &harness{now: t0}}
 	rh.m = New(Options{State: &study.State{Room: "k7q2xm4p"}, Theme: theme.Dark, Server: "http://rooms.test", Demo: true,
@@ -291,6 +320,7 @@ func TestNewsFromAnOldRoomIsIgnored(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
 	rh.command("/join k7q2xm4p")
 	old := rh.conns[0]
+	rh.m.lastJoin = time.Time{} // wait out the cooldown
 	rh.command("/join abcdefgh")
 	if cmd := rh.send(roomMsg{conn: old, u: room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: "k7q2xm4p"}}, ok: true}); cmd != nil {
 		t.Error("should stop listening to a room we've left")

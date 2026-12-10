@@ -113,6 +113,15 @@ func post(h http.Handler, path string, body any) int {
 
 func key(i int) string { return fmt.Sprintf("%032x", i+1) }
 
+// roomName makes the i-th valid room code.
+func roomName(i int) string {
+	b := []byte("zzzzzzzz")
+	for j, n := len(b)-1, i; n > 0; j, n = j-1, n/len(alphabet) {
+		b[j] = alphabet[n%len(alphabet)]
+	}
+	return string(b)
+}
+
 // next waits for an update with a snapshot matching ok.
 func next(t *testing.T, c *Client, ok func(Snapshot) bool) Snapshot {
 	t.Helper()
@@ -284,8 +293,8 @@ func TestQuietMembersExpire(t *testing.T) {
 	}
 	now = now.Add(memberTTL)
 	srv.Sweep()
-	if len(srv.rooms) != 0 || len(srv.ipMembers) != 0 {
-		t.Errorf("rooms %d, counted addresses %d after everyone went quiet", len(srv.rooms), len(srv.ipMembers))
+	if len(srv.rooms) != 0 || len(srv.joined) != 0 {
+		t.Errorf("rooms %d, counted addresses %d after everyone went quiet", len(srv.rooms), len(srv.joined))
 	}
 }
 
@@ -346,7 +355,7 @@ func TestOneAddressCantFillTheServer(t *testing.T) {
 	srv.now = func() time.Time { return now }
 	h := srv.Handler()
 	refused := 0
-	for i := 0; i < membersPerIP+5; i++ {
+	for i := 0; i < membersPerHost+5; i++ {
 		now = now.Add(time.Second) // stay inside the rate limit
 		room := []byte("zzzzzzzz")
 		for j, n := len(room)-1, i; n > 0; j, n = j-1, n/len(alphabet) {
@@ -357,7 +366,7 @@ func TestOneAddressCantFillTheServer(t *testing.T) {
 		}
 	}
 	if refused != 5 {
-		t.Fatalf("one address joined %d rooms, want at most %d", membersPerIP+5-refused, membersPerIP)
+		t.Fatalf("one address joined %d rooms, want at most %d", membersPerHost+5-refused, membersPerHost)
 	}
 	if c := do(h, http.MethodPost, "/rooms/"+code+"/presence", "203.0.113.9:4000", Presence{Key: key(500), Name: "x"}, nil).Code; c != http.StatusNoContent {
 		t.Fatalf("another address should still get in: %d", c)
@@ -397,45 +406,6 @@ func TestFloodsAreSlowedDown(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("a burst of requests from one address should be rate limited")
-	}
-}
-
-func TestClientIP(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.RemoteAddr = "10.0.0.9:5555"
-	r.Header.Add("X-Forwarded-For", "6.6.6.6, 1.2.3.4")
-	r.Header.Add("X-Forwarded-For", "172.16.0.5")
-	for hops, want := range map[int]string{0: "10.0.0.9", 1: "172.16.0.5", 2: "1.2.3.4", 9: "10.0.0.9"} {
-		if got := clientIP(r, hops); got != want {
-			t.Errorf("hops %d: got %s, want %s", hops, got, want)
-		}
-	}
-	r6 := httptest.NewRequest(http.MethodGet, "/", nil)
-	r6.RemoteAddr = "[2001:db8:1:2:aaaa::1]:443"
-	other := httptest.NewRequest(http.MethodGet, "/", nil)
-	other.RemoteAddr = "[2001:db8:1:2:bbbb::9]:443"
-	if clientIP(r6, 0) != clientIP(other, 0) {
-		t.Error("addresses in one IPv6 /64 should count as one")
-	}
-}
-
-func TestStreamsPerAddressAreCapped(t *testing.T) {
-	l := newLimiter()
-	now := time.Now()
-	for i := 0; i < streamsPerIP; i++ {
-		if !l.open("1.2.3.4", now) {
-			t.Fatalf("stream %d refused", i)
-		}
-	}
-	if l.open("1.2.3.4", now) {
-		t.Fatal("one address shouldn't hold more than streamsPerIP streams")
-	}
-	if !l.open("5.6.7.8", now) {
-		t.Fatal("another address should still get a stream")
-	}
-	l.close("1.2.3.4")
-	if !l.open("1.2.3.4", now) {
-		t.Fatal("closing a stream should free its slot")
 	}
 }
 

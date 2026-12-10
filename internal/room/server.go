@@ -13,16 +13,24 @@ import (
 	"time"
 )
 
+// resyncEvery is how often a stream re-sends the whole room even when
+// nothing changed. It keeps idle connections open through proxies, and
+// corrects any watcher whose clock drifted, say after their laptop slept.
+var resyncEvery = 20 * time.Second
+
 const (
 	// memberTTL is how long a member stays without a heartbeat. Clients
 	// send one every heartbeat interval, well inside this.
 	memberTTL = 45 * time.Second
-	pingEvery = 20 * time.Second
 	maxRooms  = 20000
 	maxBody   = 4 << 10
-	// membersPerIP caps how many rooms one address can be in at once,
+	// membersPerHost caps how many rooms one host can be in at once,
 	// counting every key it uses, so a few machines can't fill the server.
-	membersPerIP = 64
+	// A whole IPv6 block gets blockFactor times as many.
+	membersPerHost = 64
+	// writeTimeout is how long one write to a stream may take. A watcher
+	// that stops reading is dropped instead of holding its slot.
+	writeTimeout = 10 * time.Second
 
 	// keyHeader carries a member's key when they watch their room.
 	keyHeader = "X-Nightly-Key"
@@ -36,6 +44,10 @@ type ServerOptions struct {
 	// proxy's address instead of each client's. GET /whoami shows the
 	// address the server would use for you.
 	ProxyHops int
+	// Debug makes /whoami also show the X-Forwarded-For chain, to help
+	// work out ProxyHops. It shows how requests reach the server, so it's
+	// off by default.
+	Debug bool
 }
 
 // Server relays presence between the members of each room. Rooms live only
@@ -46,9 +58,9 @@ type Server struct {
 	limit *limiter
 	now   func() time.Time
 
-	mu        sync.Mutex
-	rooms     map[string]*hub
-	ipMembers map[string]int // memberships per address, across all rooms
+	mu     sync.Mutex
+	rooms  map[string]*hub
+	joined map[string]int // memberships per host and block, across all rooms
 }
 
 type hub struct {
@@ -58,7 +70,10 @@ type hub struct {
 type member struct {
 	m    Member
 	seen time.Time // when the server last heard from them
-	ip   string
+	// from is the address that created the membership. It keeps counting
+	// against that address's limits even if heartbeats arrive from
+	// elsewhere, so moving members around can't dodge the limits.
+	from addr
 	// watch is the member's open stream, if any.
 	watch *watcher
 }
@@ -81,11 +96,11 @@ func (w *watcher) stop() {
 // NewServer makes an empty server.
 func NewServer(opts ServerOptions) *Server {
 	return &Server{
-		opts:      opts,
-		limit:     newLimiter(),
-		now:       time.Now,
-		rooms:     map[string]*hub{},
-		ipMembers: map[string]int{},
+		opts:   opts,
+		limit:  newLimiter(),
+		now:    time.Now,
+		rooms:  map[string]*hub{},
+		joined: map[string]int{},
 	}
 }
 
@@ -96,18 +111,20 @@ func (s *Server) Handler() http.Handler {
 		io.WriteString(w, "ok\n")
 	})
 	// whoami shows the address the server counts a request as coming
-	// from, and how it got there, to help set ProxyHops.
+	// from, to check ProxyHops.
 	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "you: %s\nhops: %d\nx-forwarded-for: %s\nremote: %s\n",
-			clientIP(r, s.opts.ProxyHops), s.opts.ProxyHops,
-			strings.Join(r.Header.Values("X-Forwarded-For"), " | "), normalizeIP(r.RemoteAddr))
+		fmt.Fprintf(w, "you: %s\n", clientAddr(r, s.opts.ProxyHops).host)
+		if s.opts.Debug {
+			fmt.Fprintf(w, "hops: %d\nx-forwarded-for: %s\nremote: %s\n", s.opts.ProxyHops,
+				strings.Join(r.Header.Values("X-Forwarded-For"), " | "), r.RemoteAddr)
+		}
 	})
 	mux.HandleFunc("POST /rooms/{code}/presence", s.presence)
 	mux.HandleFunc("POST /rooms/{code}/leave", s.leave)
 	mux.HandleFunc("GET /rooms/{code}/events", s.events)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.Path != "/healthz" && !s.limit.allow(clientIP(r, s.opts.ProxyHops), s.now()) {
+		if r.URL.Path != "/healthz" && !s.limit.allow(clientAddr(r, s.opts.ProxyHops), s.now()) {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return
 		}
@@ -162,14 +179,22 @@ func (s *Server) removeLocked(h *hub, id string) {
 	if mem.watch != nil {
 		mem.watch.stop()
 	}
-	s.uncountLocked(mem.ip)
+	for _, k := range mem.from.keys() {
+		if s.joined[k]--; s.joined[k] <= 0 {
+			delete(s.joined, k)
+		}
+	}
 	delete(h.members, id)
 }
 
-func (s *Server) uncountLocked(ip string) {
-	if s.ipMembers[ip]--; s.ipMembers[ip] <= 0 {
-		delete(s.ipMembers, ip)
+// mayJoinLocked reports whether a can take one more membership.
+func (s *Server) mayJoinLocked(a addr) bool {
+	for _, k := range a.keys() {
+		if float64(s.joined[k]) >= membersPerHost*scale(k) {
+			return false
+		}
 	}
+	return true
 }
 
 func roomCode(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -209,7 +234,7 @@ func (s *Server) presence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := p.member()
-	ip := clientIP(r, s.opts.ProxyHops)
+	from := clientAddr(r, s.opts.ProxyHops)
 	now := s.now()
 
 	s.mu.Lock()
@@ -221,7 +246,7 @@ func (s *Server) presence(w http.ResponseWriter, r *http.Request) {
 	}
 	if old == nil {
 		switch {
-		case s.ipMembers[ip] >= membersPerIP:
+		case !s.mayJoinLocked(from):
 			http.Error(w, "too many rooms from your address", http.StatusTooManyRequests)
 			return
 		case h == nil && len(s.rooms) >= maxRooms:
@@ -235,15 +260,12 @@ func (s *Server) presence(w http.ResponseWriter, r *http.Request) {
 			h = &hub{members: map[string]*member{}}
 			s.rooms[code] = h
 		}
-		s.ipMembers[ip]++
-		h.members[m.ID] = &member{m: m, seen: now, ip: ip}
+		for _, k := range from.keys() {
+			s.joined[k]++
+		}
+		h.members[m.ID] = &member{m: m, seen: now, from: from}
 		s.broadcastLocked(code, h)
 	} else {
-		if old.ip != ip { // the member moved networks
-			s.uncountLocked(old.ip)
-			s.ipMembers[ip]++
-			old.ip = ip
-		}
 		changed := old.differs(m, now)
 		old.m, old.seen = m, now
 		// Heartbeats that change nothing watchers can see aren't passed
@@ -298,9 +320,9 @@ func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
 }
 
 // events streams a room to one of its members: the whole room straight
-// away, then again every time it changes, with a comment line now and then
-// so idle connections stay open through proxies. Only members can watch,
-// one stream each, and the stream ends when they leave or go quiet.
+// away, then again every time it changes and every resyncEvery. Only
+// members can watch, one stream each, and the stream ends when they leave
+// or go quiet.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	code, ok := roomCode(w, r)
 	if !ok {
@@ -311,17 +333,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "send your key", http.StatusUnauthorized)
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	ip := clientIP(r, s.opts.ProxyHops)
-	if !s.limit.open(ip, s.now()) {
+	from := clientAddr(r, s.opts.ProxyHops)
+	if !s.limit.open(from, s.now()) {
 		http.Error(w, "too many open streams", http.StatusTooManyRequests)
 		return
 	}
-	defer s.limit.close(ip)
+	defer s.limit.close(from)
 
 	id := PublicID(key)
 	wt := &watcher{ch: make(chan Snapshot, 1), done: make(chan struct{})}
@@ -353,22 +370,28 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	rc := http.NewResponseController(w)
+	// write sends text with a deadline, so a watcher that stops reading
+	// can't hold the stream open forever.
+	write := func(text string) error {
+		rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+		if _, err := io.WriteString(w, text); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
 	send := func(snap Snapshot) error {
 		data, err := json.Marshal(snap)
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-			return err
-		}
-		flusher.Flush()
-		return nil
+		return write("data: " + string(data) + "\n\n")
 	}
 	if send(first) != nil {
 		return
 	}
-	ping := time.NewTicker(pingEvery)
-	defer ping.Stop()
+	resync := time.NewTicker(resyncEvery)
+	defer resync.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
@@ -379,11 +402,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if send(snap) != nil {
 				return
 			}
-		case <-ping.C:
-			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+		case <-resync.C:
+			s.mu.Lock()
+			snap := s.snapshotLocked(code, h)
+			s.mu.Unlock()
+			if send(snap) != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

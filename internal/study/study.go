@@ -11,6 +11,8 @@ import (
 const (
 	// MaxTaskLen caps a task's length in characters.
 	MaxTaskLen = 120
+	// MaxTasks caps how many tasks one fire can hold.
+	MaxTasks = 50
 	// maxHistory caps how many past fires are kept, so the state file
 	// stays small. That's years of studying.
 	maxHistory = 2000
@@ -47,12 +49,14 @@ type State struct {
 	// History holds every fire that has been put out, oldest first.
 	History []Session `json:"history,omitempty"`
 
-	// For studying with others: your secret room key, the name your room
-	// sees, the room you're in, and the server that relays it.
-	Key    string `json:"key,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Room   string `json:"room,omitempty"`
-	Server string `json:"server,omitempty"`
+	// For studying with others: your secret master key (each room gets
+	// its own key made from it), the name your room sees, the room you're
+	// in and the server it's on, and the server to use.
+	Key        string `json:"key,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Room       string `json:"room,omitempty"`
+	RoomServer string `json:"room_server,omitempty"`
+	Server     string `json:"server,omitempty"`
 }
 
 // Lit reports whether the fire is burning.
@@ -97,15 +101,19 @@ func (s *State) Elapsed(now time.Time) time.Duration {
 }
 
 // AddTask adds a task to the end of the list. Whitespace is tidied, and an
-// empty task is ignored. It reports whether a task was added.
+// empty task, or one past MaxTasks, is ignored. It reports whether a task
+// was added.
 func (s *State) AddTask(text string) bool {
 	text = CleanTask(text)
-	if text == "" {
+	if text == "" || s.Full() {
 		return false
 	}
 	s.Tasks = append(s.Tasks, Task{Text: text})
 	return true
 }
+
+// Full reports whether the fire already has MaxTasks tasks.
+func (s *State) Full() bool { return len(s.Tasks) >= MaxTasks }
 
 // SetDone marks task i finished or not.
 func (s *State) SetDone(i int, done bool, now time.Time) {

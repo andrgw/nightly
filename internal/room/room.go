@@ -14,6 +14,7 @@
 package room
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -122,6 +123,17 @@ func NewKey() string {
 // ValidKey reports whether key looks like one NewKey made.
 func ValidKey(key string) bool { return len(key) == keyLen && isHex(key) }
 
+// RoomKey derives the key to use in one room on one server from a master
+// key that never leaves the machine. A server only ever sees keys for
+// itself, so pointing nightly at a different server can't hand that server
+// a key that works on the real one, and the same person has unrelated ids
+// in different rooms.
+func RoomKey(master, server, code string) string {
+	mac := hmac.New(sha256.New, []byte(master))
+	mac.Write([]byte(BaseURL(server) + "\n" + code))
+	return hex.EncodeToString(mac.Sum(nil))[:keyLen]
+}
+
 // PublicID is the id a room knows a member by: a one-way hash of their key.
 func PublicID(key string) string {
 	sum := sha256.Sum256([]byte(key))
@@ -139,8 +151,9 @@ func isHex(s string) bool {
 
 // CleanName makes a display name safe to show: no terminal escape codes,
 // invisible or blank characters, or right-to-left tricks, and at most
-// MaxName characters. A name with nothing visible in it comes back empty.
-func CleanName(s string) string { return text.Clean(s, MaxName) }
+// MaxName characters and MaxName columns wide. A name with nothing visible
+// in it comes back empty.
+func CleanName(s string) string { return text.Fit(text.Clean(s, MaxName), MaxName) }
 
 // member turns a presence into how the room sees it, with every field
 // tidied.

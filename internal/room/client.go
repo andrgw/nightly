@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andrgw/nightly/internal/text"
 )
 
 // Status is how a client's connection to its room is doing.
@@ -31,8 +33,9 @@ type Update struct {
 	// Snapshot is the room as of At, or nil if only the status changed.
 	// It has been tidied, so it's safe to show whatever the server sent.
 	Snapshot *Snapshot
-	// At is when the update arrived, by the local clock. Burning fires'
-	// clocks count on from here.
+	// At is when the update arrived, by the wall clock, which keeps
+	// running while a computer sleeps. Burning fires' clocks count on from
+	// here.
 	At time.Time
 	// Err says why the connection is down, or why the server turned the
 	// client away (a full room, say).
@@ -44,7 +47,7 @@ const (
 	// server knows it's still here.
 	heartbeat = 15 * time.Second
 	// stallAfter is how long a stream may go silent before the client
-	// gives up on it and reconnects. The server pings more often.
+	// gives up on it and reconnects. The server resyncs more often.
 	stallAfter = 50 * time.Second
 	// maxEvent caps one streamed update. A whole room is a few kilobytes;
 	// anything bigger is a broken or hostile server.
@@ -180,7 +183,7 @@ func (c *Client) Leave() {
 }
 
 func (c *Client) emit(u Update) {
-	u.At = time.Now()
+	u.At = time.Now().Round(0) // wall clock only; see Update.At
 	select {
 	case c.updates <- u:
 	case <-c.ctx.Done():
@@ -204,7 +207,7 @@ func (c *Client) share() {
 		}
 		body, _ := json.Marshal(p)
 		if err := c.post(c.ctx, "presence", body); err != nil && c.ctx.Err() == nil {
-			var refused refusal
+			var refused *Refusal
 			if errors.Is(err, ErrFull) || errors.As(err, &refused) {
 				c.emit(Update{Status: Offline, Err: err})
 			}
@@ -222,11 +225,11 @@ func (c *Client) share() {
 	}
 }
 
-// refusal is the server turning a request away, as opposed to the network
-// failing.
-type refusal struct{ msg string }
+// Refusal is the server turning a request away, as opposed to the network
+// failing. Its message comes from the server, cleaned so it's safe to show.
+type Refusal struct{ Msg string }
 
-func (r refusal) Error() string { return r.msg }
+func (r *Refusal) Error() string { return r.Msg }
 
 func (c *Client) post(ctx context.Context, what string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/rooms/"+c.code+"/"+what, bytes.NewReader(body))
@@ -244,7 +247,10 @@ func (c *Client) post(ctx context.Context, what string, body []byte) error {
 		return ErrFull
 	case resp.StatusCode >= 300:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
-		return refusal{strings.TrimSpace(string(msg))}
+		if clean := text.Clean(string(msg), 60); clean != "" {
+			return &Refusal{clean}
+		}
+		return &Refusal{fmt.Sprintf("the server said %d", resp.StatusCode)}
 	}
 	return nil
 }
@@ -305,7 +311,7 @@ func (c *Client) follow() error {
 			default:
 			}
 		}
-		return fmt.Errorf("the server said %s", resp.Status)
+		return fmt.Errorf("the server said %d", resp.StatusCode)
 	}
 
 	// Give up on a stream that goes quiet for too long.

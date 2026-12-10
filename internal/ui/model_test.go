@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,53 @@ func TestShortTerminalsKeepTheClock(t *testing.T) {
 		h.send(tea.WindowSizeMsg{Width: 60, Height: height})
 		if !strings.Contains(h.screen(), "5m 00s") {
 			t.Errorf("height %d: the clock is missing:\n%s", height, h.screen())
+		}
+	}
+}
+
+func TestALotOfTasks(t *testing.T) {
+	st := &study.State{LitAt: t0}
+	for i := 0; i < study.MaxTasks; i++ {
+		st.AddTask(fmt.Sprintf("task %02d", i))
+	}
+	h := newHarness(st)
+	h.send(tea.WindowSizeMsg{Width: 80, Height: 30})
+	screen := h.screen()
+	if !strings.Contains(screen, "↑") || !strings.Contains(screen, "more") || !strings.Contains(screen, "enter task here") {
+		t.Fatalf("a long list should scroll and keep the new-task line:\n%s", screen)
+	}
+	// Move to the top: the first task shows, with a count of what's below.
+	for i := 0; i < study.MaxTasks; i++ {
+		h.keys(tea.KeyUp)
+	}
+	h.keys(tea.KeyDown) // the first task, just under the clock
+	screen = h.screen()
+	if !strings.Contains(screen, "task 00") || !strings.Contains(screen, "↓") {
+		t.Fatalf("at the top, the first task and a count below should show:\n%s", screen)
+	}
+	// The list is full: more tasks are refused, with a note.
+	h.keys(tea.KeyEsc)
+	h.typ("one more")
+	h.keys(tea.KeyEnter)
+	if len(st.Tasks) != study.MaxTasks || !strings.Contains(h.screen(), "plenty of tasks") {
+		t.Fatalf("tasks past the limit should be refused, have %d:\n%s", len(st.Tasks), h.screen())
+	}
+}
+
+func TestTaskWindow(t *testing.T) {
+	for _, tc := range []struct{ n, focus, slots, first, last int }{
+		{5, 2, 10, 0, 5},    // everything fits
+		{20, 0, 6, 0, 5},    // top: no count above, so one more task
+		{20, 20, 6, 15, 20}, // the new-task line: the last tasks
+		{20, 10, 6, 8, 12},  // the middle: counts above and below
+		{20, 7, 2, 7, 8},    // too small for counts
+	} {
+		first, last := taskWindow(tc.n, tc.focus, tc.slots)
+		if first != tc.first || last != tc.last {
+			t.Errorf("taskWindow(%d, %d, %d) = %d, %d; want %d, %d", tc.n, tc.focus, tc.slots, first, last, tc.first, tc.last)
+		}
+		if tc.focus < tc.n && (tc.focus < first || tc.focus >= last) {
+			t.Errorf("taskWindow(%d, %d, %d) hides the focused task", tc.n, tc.focus, tc.slots)
 		}
 	}
 }

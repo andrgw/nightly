@@ -103,6 +103,7 @@ type Model struct {
 	roomErr    error
 	notice     string
 	noticeAt   time.Time
+	lastJoin   time.Time // when a room was last started or joined
 }
 
 type tickMsg struct {
@@ -142,10 +143,12 @@ func New(o Options) Model {
 	if !room.ValidKey(m.st.Key) {
 		m.st.Key = room.NewKey()
 	}
-	if code, ok := room.NormalizeCode(m.st.Room); ok {
+	// Only rejoin a saved room on the server it belongs to: telling a
+	// different server the code would let it into the room.
+	if code, ok := room.NormalizeCode(m.st.Room); ok && m.st.RoomServer == room.BaseURL(m.server) {
 		m.st.Room = code
 	} else {
-		m.st.Room = "" // a hand-edited or old state file
+		m.st.Room, m.st.RoomServer = "", ""
 	}
 	// Rejoin the room you were in last time.
 	if code := m.st.Room; code != "" && m.server != "" && !m.demo {

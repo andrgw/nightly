@@ -73,6 +73,8 @@ func (m Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cmd := m.command(line)
 			kick := m.kick() // not inline: m must be read after kick changes it
 			return m, tea.Batch(kick, cmd)
+		case len(m.input) > 0 && m.st.Full():
+			m.say("that's plenty of tasks for one fire · finish or remove a few")
 		case len(m.input) > 0:
 			if m.st.AddTask(string(m.input)) {
 				m.input = nil

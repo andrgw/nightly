@@ -5,19 +5,13 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
-	"net"
-	"net/http"
 	"os"
-	"os/signal"
 	"runtime/debug"
 	"strings"
-	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,15 +23,9 @@ import (
 	"github.com/andrgw/nightly/internal/ui"
 )
 
-const (
-	// demoSpeed is how much faster the clock runs in demo mode: a minute
-	// a second, so the fire reaches full size in about four minutes.
-	demoSpeed = 60
-	// renderProxies is how many proxies Render puts in front of a
-	// service, each adding to X-Forwarded-For: Cloudflare, Render's load
-	// balancer and its internal router (measured with /whoami).
-	renderProxies = 3
-)
+// demoSpeed is how much faster the clock runs in demo mode: a minute a
+// second, so the fire reaches full size in about four minutes.
+const demoSpeed = 60
 
 // defaultServer is the room server used when none is configured. Builds
 // can point somewhere else:
@@ -82,7 +70,8 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "serve" {
 		if err := serve(args[1:]); err != nil {
-			log.Fatal(err)
+			fmt.Fprintln(os.Stderr, "nightly serve:", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -215,22 +204,21 @@ func run(cfg config) error {
 	if cfg.name != "" {
 		st.Name = room.CleanName(cfg.name)
 	}
-	if cfg.join != "" {
-		st.Room = cfg.join
-	}
-	if cfg.leave {
-		st.Room = ""
-	}
-	if save != nil && (cfg.server != "" || cfg.name != "" || cfg.join != "" || cfg.leave) {
-		if err := save(st); err != nil {
-			return err
-		}
-	}
-
 	server := firstOf(os.Getenv("NIGHTLY_SERVER"), st.Server, defaultServer)
 	if server != "" {
 		if err := room.CheckServer(server); err != nil {
 			return fmt.Errorf("room server: %w", err)
+		}
+	}
+	if cfg.join != "" {
+		st.Room, st.RoomServer = cfg.join, server
+	}
+	if cfg.leave {
+		st.Room, st.RoomServer = "", ""
+	}
+	if save != nil && (cfg.server != "" || cfg.name != "" || cfg.join != "" || cfg.leave) {
+		if err := save(st); err != nil {
+			return err
 		}
 	}
 	m := ui.New(ui.Options{
@@ -271,53 +259,4 @@ func firstOf(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-// serve runs a room server until interrupted. It listens on --addr, or on
-// $PORT the way most hosting services expect, or on :8080.
-func serve(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	addr := fs.String("addr", "", "address to listen on (default :$PORT, or :8080)")
-	proxies := fs.Int("proxies", 0, "how many reverse proxies are in front, each adding to X-Forwarded-For (GET /whoami shows the address used)")
-	fs.Parse(args)
-	// Render sets $RENDER and always runs services behind its proxies.
-	if *proxies == 0 && os.Getenv("RENDER") != "" {
-		*proxies = renderProxies
-	}
-	if *addr == "" {
-		*addr = ":8080"
-		if p := os.Getenv("PORT"); p != "" {
-			*addr = ":" + p
-		}
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	rooms := room.NewServer(room.ServerOptions{ProxyHops: *proxies})
-	go rooms.Run(ctx)
-	hs := &http.Server{
-		Addr:              *addr,
-		Handler:           rooms.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    8 << 10,
-		// No WriteTimeout: room streams stay open. They end when the
-		// server shuts down.
-		BaseContext: func(net.Listener) context.Context { return ctx },
-	}
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		<-ctx.Done()
-		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		hs.Shutdown(shut)
-	}()
-	log.Printf("nightly rooms listening on %s", *addr)
-	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	<-stopped // let open requests finish
-	return nil
 }

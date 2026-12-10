@@ -43,13 +43,16 @@ func listen(conn RoomConn) tea.Cmd {
 }
 
 const (
-	noticeLife  = 5 * time.Second
-	panelWidth  = 32 // the room list beside the fire
-	panelGap    = 2
-	maxListed   = 8
-	nameWidth   = 9
-	clockWidth  = 10
-	commandHelp = "try /room, /join <code>, /leave or /name <name>"
+	noticeLife = 5 * time.Second
+	// roomCooldown spaces out commands that start or join rooms, so a
+	// stuck key or a burst of commands doesn't hammer the server.
+	roomCooldown = 2 * time.Second
+	panelWidth   = 32 // the room list beside the fire
+	panelGap     = 2
+	maxListed    = 8
+	nameWidth    = 9
+	clockWidth   = 10
+	commandHelp  = "try /room, /join <code>, /leave or /name <name>"
 )
 
 // say shows a short message in place of the hint for a few seconds.
@@ -112,10 +115,14 @@ func (m *Model) join(code string) tea.Cmd {
 	case m.conn != nil && m.conn.Code() == code:
 		m.say("you're already in room %s", code)
 		return nil
+	case time.Since(m.lastJoin) < roomCooldown:
+		m.say("give it a second")
+		return nil
 	}
+	m.lastJoin = time.Now()
 	m.leave()
 	m.connect(code)
-	m.st.Room = code
+	m.st.Room, m.st.RoomServer = code, room.BaseURL(m.server)
 	m.persist()
 	if m.st.Name == "" {
 		m.say("joined room %s · /name <your name> so friends know it's you", code)
@@ -126,7 +133,7 @@ func (m *Model) join(code string) tea.Cmd {
 }
 
 func (m *Model) connect(code string) {
-	m.conn = m.dial(m.server, code, m.presence())
+	m.conn = m.dial(m.server, code, m.presence(code))
 	m.snap, m.roomStatus, m.roomErr = nil, room.Connecting, nil
 }
 
@@ -137,7 +144,7 @@ func (m *Model) leave() {
 	}
 	go m.conn.Leave()
 	m.conn, m.snap = nil, nil
-	m.st.Room = ""
+	m.st.Room, m.st.RoomServer = "", ""
 	m.persist()
 }
 
@@ -158,12 +165,20 @@ func (m *Model) name() string {
 	return "someone"
 }
 
-// me is your public id in the room.
-func (m *Model) me() string { return room.PublicID(m.st.Key) }
+// roomKey is your key for one room on the current server.
+func (m *Model) roomKey(code string) string { return room.RoomKey(m.st.Key, m.server, code) }
 
-// presence is what you share with your room: never your tasks, only how
-// many there are.
-func (m *Model) presence() room.Presence {
+// me is your public id in the current room.
+func (m *Model) me() string {
+	if m.conn == nil {
+		return ""
+	}
+	return room.PublicID(m.roomKey(m.conn.Code()))
+}
+
+// presence is what you share with the room code: never your tasks, only
+// how many there are.
+func (m *Model) presence(code string) room.Presence {
 	now := m.now()
 	done := 0
 	for _, t := range m.st.Tasks {
@@ -172,7 +187,7 @@ func (m *Model) presence() room.Presence {
 		}
 	}
 	p := room.Presence{
-		Key:   m.st.Key,
+		Key:   m.roomKey(code),
 		Name:  m.name(),
 		Lit:   m.st.Lit(),
 		Done:  done,
@@ -188,7 +203,7 @@ func (m *Model) presence() room.Presence {
 // share sends your presence to the room after a change.
 func (m *Model) share() {
 	if m.conn != nil {
-		m.conn.Send(m.presence())
+		m.conn.Send(m.presence(m.conn.Code()))
 	}
 }
 
@@ -200,6 +215,11 @@ func (m *Model) onRoom(msg roomMsg) tea.Cmd {
 		m.leave()
 		m.say("that room is full")
 		return nil
+	}
+	// Say why the server turned us away, once rather than on every retry.
+	var refused *room.Refusal
+	if errors.As(msg.u.Err, &refused) && (m.roomErr == nil || m.roomErr.Error() != refused.Error()) {
+		m.say("room: %s", refused.Msg)
 	}
 	m.roomStatus, m.roomErr = msg.u.Status, msg.u.Err
 	if msg.u.Snapshot != nil {

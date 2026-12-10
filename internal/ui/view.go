@@ -259,22 +259,43 @@ func (m Model) subLine() string {
 // cursor in view when there are more than fit in room.
 func (m Model) taskLines(cw, room int) []string {
 	n := len(m.st.Tasks)
-	first, last := 0, n // the window of tasks shown, last exclusive
-	if n+1 > room {
-		show := max(0, room-1) // one row is the new-task line
-		focus := min(max(m.cursor, 0), n)
-		last = min(n, max(focus+1, show))
-		first = max(0, last-show)
-	}
+	first, last := taskWindow(n, min(max(m.cursor, 0), n), max(0, room-1))
 	var lines []string
+	if first > 0 {
+		lines = append(lines, m.sty.faint.Render(fmt.Sprintf("  ↑ %d more", first)))
+	}
 	for i := first; i < last; i++ {
-		if i == first && first > 0 && last-first >= 2 {
-			lines = append(lines, m.sty.faint.Render(fmt.Sprintf("  ↑ %d more", first+1)))
-			continue
-		}
 		lines = append(lines, m.taskLine(i, cw))
 	}
+	if last < n {
+		lines = append(lines, m.sty.faint.Render(fmt.Sprintf("  ↓ %d more", n-last)))
+	}
 	return append(lines, m.inputLine(cw))
+}
+
+// taskWindow picks which of n tasks to show in slots rows, keeping task
+// focus in view (focus n is the new-task line, under the last task). When
+// tasks are hidden above or below, a row says how many, so the window
+// shrinks to make room for it.
+func taskWindow(n, focus, slots int) (first, last int) {
+	if n <= slots {
+		return 0, n
+	}
+	if slots < 3 {
+		// No room for counts: just the focused task, or the last one.
+		f := min(focus, n-1)
+		return f, f + min(slots, 1)
+	}
+	show := slots - 2 // room for a count above and below
+	first = max(0, min(focus-show/2, n-show))
+	last = first + show
+	// A count that isn't needed gives its row back to a task.
+	if first == 0 {
+		last++
+	} else if last == n {
+		first--
+	}
+	return first, last
 }
 
 func (m Model) taskLine(i, cw int) string {
