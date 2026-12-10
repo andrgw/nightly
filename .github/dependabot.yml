@@ -4,6 +4,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The charmbracelet/x packages move in step with Bubble Tea and Lip
+      # Gloss; a newer minor version on its own breaks the build. Patch
+      # releases still come through.
+      - dependency-name: "github.com/charmbracelet/x/*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
