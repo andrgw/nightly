@@ -1,150 +1,131 @@
-# nightly
+<p align="center">
+  <img src="docs/nightly.svg" width="406" alt="nightly in a terminal: an ASCII campfire in a ring of rocks, a timer reading 2h 20m 38s, and a short task list">
+</p>
 
-a tiny campfire for the corner of your terminal. light it when you sit down
-to study, jot what you're working on underneath, and watch it grow as the
-hours add up.
+<h1 align="center">nightly</h1>
 
-```
-                      .
+<p align="center">A campfire for your terminal that burns while you study.</p>
 
-          .       .        '  '      .
-                 .  .
-                '   ()
-               ,( `((()/(     .     '
-              .() `(()|))))    .
-         (__),`(())(((|)()))) ,__)  .
-  .--.    ~==(@)=-:**:**::-=(@)==~   .-.
- (____)  .-^-.  ,--.    .---.  .-.  (___)
- '      (_____)(____)~=(_____)(___)    `
-   .   '                       ,   .  .
+<p align="center">
+  <img src="https://img.shields.io/badge/go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.24+">
+</p>
 
-                2h 20m 38s
+nightly is a small terminal app for study sessions. Light the fire when you sit down, write your tasks under it, and watch the fire grow as you study through the day. Share a room code and your friends can see your fire and timer next to theirs.
 
-- [x] read chapter 3
-- [ ] problem set 4
-- [ ] enter task here...
+## Features
 
-↑↓ select · ^c leave
-```
+- An animated ASCII campfire in the bottom-right corner of your terminal
+- A timer for each session, shown as `2h 20m 38s`
+- A task list for each fire
+- A fire that grows with the time you study each day
+- Rooms for studying with friends, joined with a six-letter code
+- Colors for both dark and light terminals
+- Your session survives closing the terminal
 
-it sits in the bottom-right corner: a loose fire in a ring of rocks, embers
-drifting off to the sides, the near rocks warming in its light. it's drawn in
-reds, oranges and ambers and works on dark and light terminals.
+## Install
 
-## run
-
-needs go 1.24+.
+You need [Go](https://go.dev/dl/) 1.24 or newer.
 
 ```bash
-go run .
+go install github.com/andrgw/nightly@latest
 ```
 
-or install it as `nightly`:
+Or build from source:
 
 ```bash
-go install .
+git clone https://github.com/andrgw/nightly.git
+cd nightly
+go build
+./nightly
 ```
 
-to see the fire grow without waiting hours, try the demo. its clock runs 60×
-fast and nothing is saved:
+## Usage
 
 ```bash
-go run . --demo
+nightly
 ```
 
-## use
+Type a task and press Enter to add it. Press Enter on the empty line to light the fire and start the timer.
 
-| key | does |
+| Key | Action |
 | --- | --- |
-| type, then `↵` | add a task under the fire |
-| `↵` on the empty task line | light the fire and start the clock |
-| `↑` `↓` | move between the clock and your tasks |
-| `↵` `↵` on a task | mark it done (press twice to confirm) |
-| `⌫` `⌫` on a task | remove it |
-| `↵` `↵` on the clock | put the fire out |
-| `esc` | cancel, or clear what you typed |
-| `ctrl+c` | leave. the fire keeps burning until you come back and put it out |
-| `/room`, `/join <code>`, `/leave`, `/name <name>` | typed in the task line: study with friends |
+| Enter | Add a task, or light the fire when the line is empty |
+| Enter twice | Finish the selected task, or put the fire out when the timer is selected |
+| Up / Down | Move between the timer and your tasks |
+| Backspace twice | Remove the selected task |
+| Esc | Cancel |
+| Ctrl+C | Quit. The fire keeps burning until you come back and put it out |
 
-putting the fire out clears its tasks, so every fire starts fresh. tasks you
-add while the fire is out carry into the next one.
+Putting the fire out saves the session and clears its tasks, so every fire starts fresh.
 
-## the fire grows
+The fire gets bigger at 15 minutes, 45 minutes, 1.5 hours, 2.5 hours and 4 hours of study in a day. A new day starts at 4 am.
 
-the more you study in a day, the bigger it gets: at 15m, 45m, 1h30m, 2h30m
-and 4h. it throws sparks when it grows and when you finish a task. days roll
-over at 4am, so a late night still counts toward the evening it started in.
+To see it grow without waiting, run the demo. Its clock runs 60 times faster and nothing is saved.
 
-## colors
+```bash
+nightly --demo
+```
 
-nightly asks the terminal whether its background is dark or light and picks
-a palette to match. if it guesses wrong, use `--light` or `--dark`, or set
-`NIGHTLY_THEME=light` or `NIGHTLY_THEME=dark`. terminals without 24-bit color,
-like macOS terminal.app, get the closest 256-color match.
+## Study rooms
 
-## where things live
+Type these in the task line:
 
-your fire, tasks, past sessions and room settings are saved to
-`~/.local/state/nightly/state.json` (or `$XDG_STATE_HOME/nightly`, or
-`$NIGHTLY_HOME`). on macos and linux only one nightly runs at a time, so two
-terminals can't overwrite each other.
+| Command | Action |
+| --- | --- |
+| `/room` | Start a room and get a code to share |
+| `/join <code>` | Join a friend's room |
+| `/leave` | Leave the room |
+| `/name <name>` | Change the name other people see |
 
-## study together
+You can also open nightly straight into a room:
 
-type `/room` in the task line to start a room. you get a six-letter code to
-share; friends join with `/join <code>`, or start with `nightly join <code>`.
+```bash
+nightly join k7q2xm
+```
 
-everyone in the room shows up beside your fire with their own little fire,
-their clock and how many of their tasks are done. the tasks themselves stay
-private. `/name <name>` changes how you appear (it starts as your username),
-and `/leave` leaves. otherwise you're back in the room the next time you open
-nightly.
+Everyone in the room shows up next to your fire with their own fire, their timer and how many of their tasks are done. The tasks themselves are never shared. nightly rejoins your last room the next time you open it.
 
-### the room server
+## Running a server
 
-rooms go through a small server that's built into nightly. run it anywhere
-your friends can reach:
+Rooms go through a small server that is built into nightly. By default nightly uses `nightly-rooms.onrender.com`. To run your own:
 
 ```bash
 nightly serve
 ```
 
-it listens on `$PORT` if that's set, else `:8080`, so it runs as-is on most
-hosts. rooms live in memory and disappear when everyone leaves; nothing is
-stored. then point nightly at it once (it's remembered):
+It listens on `$PORT` if it is set, or `:8080` otherwise. Rooms are kept in memory only.
+
+Then point nightly at it. The setting is saved for next time.
 
 ```bash
 nightly --server rooms.example.com
 ```
 
-or set `NIGHTLY_SERVER`. to hand out a build with your server already set:
+### Render
 
-```bash
-go build -ldflags "-X main.defaultServer=https://rooms.example.com"
-```
+This repository includes a [`render.yaml`](render.yaml) for running the server on Render's free plan. In the [Render dashboard](https://dashboard.render.com), choose **New > Blueprint** and select the repository. Free services sleep after 15 minutes without traffic, so the first person to connect after a quiet period waits about a minute.
 
-#### on render, for free
+## Configuration
 
-`render.yaml` sets the server up as a free render web service:
+| Flag | Description |
+| --- | --- |
+| `--demo` | Use a fast clock and save nothing |
+| `--light`, `--dark` | Use the light or dark colors instead of detecting them |
+| `--name <name>` | Set the name other people see in rooms |
+| `--server <url>` | Set the room server |
 
-1. push this repo to github.
-2. in the [render dashboard](https://dashboard.render.com), choose new →
-   blueprint and pick the repo. render reads `render.yaml` and creates a
-   service called `nightly-rooms`.
-3. once it's live, point nightly at its address, something like
-   `nightly --server nightly-rooms.onrender.com`.
+| Environment variable | Description |
+| --- | --- |
+| `NIGHTLY_SERVER` | Room server to use |
+| `NIGHTLY_THEME` | `light` or `dark` |
+| `NIGHTLY_HOME` | Folder for saved data |
 
-free services sleep after 15 minutes without traffic. nightly keeps it awake
-while anyone's in a room; the first person after a quiet spell waits about a
-minute while it wakes up.
+Sessions, tasks and settings are saved in `state.json` under `$NIGHTLY_HOME`, `$XDG_STATE_HOME/nightly` or `~/.local/state/nightly`, whichever is set first. On macOS and Linux only one copy of nightly runs at a time.
 
-## development
+## Development
 
 ```bash
 go test ./...
 ```
 
-`go run ./tools/firepreview > fire.html` writes an animated preview of the
-fire at every size on dark and light backgrounds.
-`NIGHTLY_PREVIEW=$PWD/ui.html go test ./internal/ui -run Preview` renders
-whole screens the same way.
+`go run ./tools/firepreview > fire.html` writes an animated preview of the fire at every size, on dark and light backgrounds. `go run ./tools/readmeart > docs/nightly.svg` redraws the image at the top of this file.
