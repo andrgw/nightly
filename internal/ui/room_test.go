@@ -252,6 +252,20 @@ func TestAFullRoomIsLeft(t *testing.T) {
 	}
 }
 
+func TestASleepingServerIsExplained(t *testing.T) {
+	rh := newRoomHarness(t, nil, "http://rooms.test")
+	rh.command("/room")
+	c := rh.conns[0]
+	rh.deliver(c, room.Update{Status: room.Waking})
+	if s := rh.screen(); !strings.Contains(s, c.code+" · waking up") || !strings.Contains(s, "waking up the server · can take a minute") {
+		t.Fatalf("expected word that the server is waking:\n%s", s)
+	}
+	rh.deliver(c, room.Update{Status: room.Live, Snapshot: &room.Snapshot{Code: c.code}})
+	if s := rh.screen(); strings.Contains(s, c.code+" · waking up") {
+		t.Fatalf("the room should look live once the server answers:\n%s", s)
+	}
+}
+
 func TestBusyRoomsMakeOneNote(t *testing.T) {
 	rh := newRoomHarness(t, nil, "http://rooms.test")
 	rh.command("/join k7q2xm4p")

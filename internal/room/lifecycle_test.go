@@ -1,8 +1,10 @@
 package room
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -192,6 +194,62 @@ func TestRoomsRecoverAfterTheServerRestarts(t *testing.T) {
 	set(NewServer(ServerOptions{}))
 	ts.CloseClientConnections()
 	next(t, c, func(s Snapshot) bool { return names(s) == "sam" })
+}
+
+func TestSleepingServersGetTimeToWake(t *testing.T) {
+	oldPost, oldAfter, oldLimit := postTimeout, wakeAfter, wakeTimeout
+	postTimeout, wakeAfter, wakeTimeout = 100*time.Millisecond, 50*time.Millisecond, 5*time.Second
+	defer func() { postTimeout, wakeAfter, wakeTimeout = oldPost, oldAfter, oldLimit }()
+
+	// Like a free host that was asleep, the first request waits while the
+	// server starts, for longer than an ordinary update may take.
+	h := NewServer(ServerOptions{}).Handler()
+	var asleep atomic.Bool
+	var abandoned atomic.Int32
+	asleep.Store(true)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asleep.Swap(false) {
+			// Reading the body first lets the server notice a client that
+			// hangs up while it waits.
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			select {
+			case <-time.After(400 * time.Millisecond):
+			case <-r.Context().Done():
+				abandoned.Add(1)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	c := Join(ts.URL, code, Presence{Key: NewKey(), Name: "sam"})
+	defer c.Leave()
+	select {
+	case u := <-c.Updates():
+		if u.Status != Waking {
+			t.Fatalf("first update is %+v, want word that the server is waking", u)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no word that the server is waking")
+	}
+	next(t, c, func(s Snapshot) bool { return names(s) == "sam" })
+	if abandoned.Load() > 0 {
+		t.Error("the client gave up on the server before it woke")
+	}
+
+	// Once it's up, joining is quick and says nothing about waking.
+	ana := Join(ts.URL, code, Presence{Key: NewKey(), Name: "ana"})
+	defer ana.Leave()
+	select {
+	case u := <-ana.Updates():
+		if u.Status == Waking {
+			t.Error("a quick join shouldn't say the server is waking")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no news from the room")
+	}
 }
 
 func TestTaskChangesReachTheRoomQuickly(t *testing.T) {

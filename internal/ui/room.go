@@ -224,6 +224,9 @@ func (m *Model) onRoom(msg roomMsg) tea.Cmd {
 	if errors.As(msg.u.Err, &refused) && (m.roomErr == nil || m.roomErr.Error() != refused.Error()) {
 		m.say("room: %s", refused.Msg)
 	}
+	if msg.u.Status == room.Waking && m.roomStatus != room.Waking {
+		m.say("waking up the server · can take a minute")
+	}
 	m.roomStatus, m.roomErr = msg.u.Status, msg.u.Err
 	if msg.u.Snapshot != nil {
 		if m.snap != nil {
@@ -293,6 +296,8 @@ func (m Model) roomLines() []string {
 		head += fmt.Sprintf(" · %d here", len(m.snap.Members))
 	case m.roomStatus == room.Offline:
 		head += " · offline"
+	case m.roomStatus == room.Waking:
+		head += " · waking up"
 	default:
 		head += " · connecting"
 	}

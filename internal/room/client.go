@@ -25,6 +25,10 @@ const (
 	Connecting Status = iota
 	Live
 	Offline
+	// Waking means the server is slow to let the client in, most likely
+	// because it was asleep: free hosting plans stop idle servers and start
+	// them again on the next request, which can take a minute.
+	Waking
 )
 
 // Update is news from the room.
@@ -56,6 +60,16 @@ const (
 	// it's sent, so adding a handful of tasks makes one request, not one
 	// each.
 	settle = 250 * time.Millisecond
+)
+
+// Timings, as variables so tests can shorten them.
+var (
+	// postTimeout limits each presence update and goodbye.
+	postTimeout = 10 * time.Second
+	// wakeAfter is how long joining may take before the client reports the
+	// server as Waking, and wakeTimeout how long it may take in all.
+	wakeAfter   = 3 * time.Second
+	wakeTimeout = 90 * time.Second
 )
 
 // ErrFull means the room already has MaxMembers people in it.
@@ -97,7 +111,7 @@ func Join(server, code string, me Presence) *Client {
 	c := &Client{
 		base:      BaseURL(server),
 		code:      code,
-		posts:     &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirects},
+		posts:     &http.Client{CheckRedirect: noRedirects}, // each post sets its own deadline
 		stream:    &http.Client{Transport: streaming, CheckRedirect: noRedirects},
 		updates:   make(chan Update, 8),
 		poke:      make(chan struct{}, 1),
@@ -180,10 +194,8 @@ func (c *Client) Leave() {
 	c.mu.Lock()
 	key := c.me.Key
 	c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
 	body, _ := json.Marshal(map[string]string{"key": key})
-	c.post(ctx, "leave", body)
+	c.post(context.Background(), 1500*time.Millisecond, "leave", body)
 }
 
 func (c *Client) emit(u Update) {
@@ -210,7 +222,13 @@ func (c *Client) share() {
 			p.ElapsedMS += time.Since(at).Milliseconds()
 		}
 		body, _ := json.Marshal(p)
-		if err := c.post(c.ctx, "presence", body); err != nil && c.ctx.Err() == nil {
+		var err error
+		if first {
+			err = c.arrive(body)
+		} else {
+			err = c.post(c.ctx, postTimeout, "presence", body)
+		}
+		if err != nil && c.ctx.Err() == nil {
 			var refused *Refusal
 			if errors.Is(err, ErrFull) || errors.As(err, &refused) {
 				c.emit(Update{Status: Offline, Err: err})
@@ -239,13 +257,31 @@ func (c *Client) share() {
 	}
 }
 
+// arrive sends the first presence, which makes the room if it's new. A
+// server that was asleep can take a minute to answer, so this gets longer
+// than later updates, and says the server is waking once it's been slow.
+func (c *Client) arrive(body []byte) error {
+	done := make(chan error, 1)
+	go func() { done <- c.post(c.ctx, wakeTimeout, "presence", body) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(wakeAfter):
+		c.emit(Update{Status: Waking})
+		return <-done
+	}
+}
+
 // Refusal is the server turning a request away, as opposed to the network
 // failing. Its message comes from the server, cleaned so it's safe to show.
 type Refusal struct{ Msg string }
 
 func (r *Refusal) Error() string { return r.Msg }
 
-func (c *Client) post(ctx context.Context, what string, body []byte) error {
+// post sends body to the room's what endpoint, giving up after limit.
+func (c *Client) post(ctx context.Context, limit time.Duration, what string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/rooms/"+c.code+"/"+what, bytes.NewReader(body))
 	if err != nil {
 		return err
