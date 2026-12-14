@@ -24,12 +24,14 @@ import (
 // names the output file:
 //
 //	NIGHTLY_PREVIEW=/tmp/ui.html go test ./internal/ui -run Preview
+//
+// Add NIGHTLY_COLORS=256 to see what terminals with only 256 colors show.
 func TestWritePreview(t *testing.T) {
 	out := os.Getenv("NIGHTLY_PREVIEW")
 	if out == "" {
 		t.Skip("set NIGHTLY_PREVIEW to write the preview")
 	}
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	lipgloss.SetColorProfile(previewProfile())
 
 	type scene struct {
 		name string
@@ -98,7 +100,7 @@ func TestWritePreview(t *testing.T) {
 	b.WriteString(previewHead)
 	for _, sc := range scenes {
 		fmt.Fprintf(&b, "<section><h2>%s · %d×%d</h2><div class=row>", html.EscapeString(sc.name), sc.w, sc.h)
-		for _, th := range []theme.Theme{theme.Dark, theme.Light} {
+		for _, th := range []theme.Theme{theme.Dark.Fit(previewProfile()), theme.Light.Fit(previewProfile())} {
 			m := sc.make(th)
 			nm, _ := m.Update(tea.WindowSizeMsg{Width: sc.w, Height: sc.h})
 			view := nm.(Model).View()
@@ -169,6 +171,34 @@ pre{margin:0;font:inherit;line-height:1.25;overflow:hidden;border-radius:6px;box
 </style>`
 
 // ansiToHTML converts the SGR sequences lipgloss emits into spans.
+// previewProfile is the color profile previews draw with: full color, or
+// NIGHTLY_COLORS=256 for the 256 colors some terminals stop at.
+func previewProfile() termenv.Profile {
+	if os.Getenv("NIGHTLY_COLORS") == "256" {
+		return termenv.ANSI256
+	}
+	return termenv.TrueColor
+}
+
+// xterm is how xterm color number n looks, for n from 16 to 255.
+func xterm(n int) string {
+	if n < 16 || n > 255 {
+		return ""
+	}
+	if n >= 232 {
+		v := 8 + 10*(n-232)
+		return fmt.Sprintf("#%02x%02x%02x", v, v, v)
+	}
+	level := func(i int) int {
+		if i == 0 {
+			return 0
+		}
+		return 55 + 40*i
+	}
+	n -= 16
+	return fmt.Sprintf("#%02x%02x%02x", level(n/36), level(n/6%6), level(n%6))
+}
+
 func ansiToHTML(s, defFG, defBG string) string {
 	var b strings.Builder
 	var fg string
@@ -249,12 +279,17 @@ func ansiToHTML(s, defFG, defBG string) string {
 				case "39":
 					fg = ""
 				case "38":
-					if k+4 < len(params) && params[k+1] == "2" {
+					switch {
+					case k+4 < len(params) && params[k+1] == "2":
 						r, _ := strconv.Atoi(params[k+2])
 						g, _ := strconv.Atoi(params[k+3])
 						bl, _ := strconv.Atoi(params[k+4])
 						fg = fmt.Sprintf("#%02x%02x%02x", r, g, bl)
 						k += 4
+					case k+2 < len(params) && params[k+1] == "5":
+						n, _ := strconv.Atoi(params[k+2])
+						fg = xterm(n)
+						k += 2
 					}
 				}
 			}
@@ -281,7 +316,7 @@ func TestWriteScreenshot(t *testing.T) {
 	if out == "" {
 		t.Skip("set NIGHTLY_SCREENSHOT to write the screenshot page")
 	}
-	lipgloss.SetColorProfile(termenv.TrueColor)
+	lipgloss.SetColorProfile(previewProfile())
 	const cols, rows = 82, 30
 	base := time.Date(2026, 12, 9, 21, 0, 0, 0, time.Local)
 	st := &study.State{
@@ -295,7 +330,7 @@ func TestWriteScreenshot(t *testing.T) {
 	st.AddTask("problem set 4")
 	st.AddTask("flashcards")
 	st.SetDone(0, true, base)
-	m := New(Options{State: st, Theme: theme.Dark, Seed: 21, Server: "http://rooms.test",
+	m := New(Options{State: st, Theme: theme.Dark.Fit(previewProfile()), Seed: 21, Server: "http://rooms.test",
 		Now: func() time.Time { return base.Add(2*time.Hour + 20*time.Minute + 38*time.Second) },
 		Dial: func(_, code string, _ room.Presence) RoomConn {
 			return &fakeConn{code: code, updates: make(chan room.Update, 1), left: make(chan struct{})}

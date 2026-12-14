@@ -110,7 +110,8 @@ func main() {
 		fs.Usage()
 		os.Exit(2)
 	}
-	cfg.th = pickTheme(*light, *dark)
+	// Terminals with only 256 colors get colors picked for them.
+	cfg.th = pickTheme(*light, *dark).Fit(lipgloss.ColorProfile())
 
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "nightly:", err)
